@@ -1,0 +1,130 @@
+# =============================================================================
+# models.yaml — Plug-and-play open-source model registry
+# =============================================================================
+# Any model served over an OpenAI-compatible /v1 endpoint works:
+#   Ollama, vLLM, SGLang, llama.cpp server, LM Studio, LiteLLM Proxy.
+#
+# SECURITY NOTES
+#   * base_url is locked to this file. No request, prompt or tool can change it.
+#   * air_gapped=true rejects any model endpoint that is not loopback / private /
+#     a bare docker-service name / explicitly listed in allowed_hosts.
+#   * Secrets (api keys) are NEVER written here: use api_key_env (env var NAME).
+#   * Only safetensors / gguf weights are accepted by `shield validate-weights`.
+# =============================================================================
+
+air_gapped: true
+allowed_hosts: []            # e.g. ["gpu-box.corp.example"] for an intentional internal endpoint
+
+models:
+  # ---- Chat / reasoning ------------------------------------------------------
+  llama31_8b:                # <- a name YOU choose; referenced by `routing` below
+    kind: chat
+    engine: ollama           # ollama | vllm | sglang | llamacpp | litellm | openai_compatible
+    model_id: "llama3.1:8b"
+    base_url: "${OLLAMA_BASE_URL:-http://localhost:11434}/v1"
+    # api_key_env: OLLAMA_API_KEY      # optional local key (env var NAME)
+    context_window: 8192
+    max_output_tokens: 1024
+    temperature: 0.1
+    timeout_seconds: 120
+    capabilities:
+      native_tool_calling: true        # false => router falls back to prompted-JSON
+      structured_json_schema: false    # true  => uses response_format=json_schema
+      supports_system_message: true    # false => system text folded into 1st user msg
+      is_reasoning_model: false        # true  => <think> blocks stripped + audited separately
+    # model_sha256: "..."              # optional pinned digest recorded in audit logs
+
+  qwen25_coder_7b:           # SQL specialist
+    kind: chat
+    engine: ollama
+    model_id: "qwen2.5-coder:7b"
+    base_url: "${OLLAMA_BASE_URL:-http://localhost:11434}/v1"
+    context_window: 8192
+    max_output_tokens: 768
+    temperature: 0.0
+    timeout_seconds: 120
+    capabilities: { native_tool_calling: true, structured_json_schema: false }
+
+  llama32_3b:                # fast grader / summarizer / query rewriter
+    kind: chat
+    engine: ollama
+    model_id: "llama3.2:3b"
+    base_url: "${OLLAMA_BASE_URL:-http://localhost:11434}/v1"
+    context_window: 8192
+    max_output_tokens: 512
+    temperature: 0.0
+    timeout_seconds: 60
+
+  # ---- Embeddings & reranking ------------------------------------------------
+  nomic_embed:
+    kind: embedding
+    engine: ollama
+    model_id: "nomic-embed-text"
+    base_url: "${OLLAMA_BASE_URL:-http://localhost:11434}/v1"
+    embedding_dimensions: 768
+    context_window: 2048
+    max_output_tokens: 256
+    timeout_seconds: 60
+
+  bge_reranker:              # served by TEI / vLLM / llama.cpp --reranking (/v1/rerank).
+    kind: reranker           # If unreachable the harness degrades to a local lexical reranker.
+    engine: openai_compatible
+    model_id: "BAAI/bge-reranker-v2-m3"
+    base_url: "${RERANKER_BASE_URL:-http://localhost:8081}"
+    context_window: 8192
+    max_output_tokens: 256
+    timeout_seconds: 30
+
+  # ---- Examples of other engines (uncomment & route) -------------------------
+  # vllm_qwen:
+  #   kind: chat
+  #   engine: vllm
+  #   model_id: "Qwen/Qwen2.5-14B-Instruct"
+  #   base_url: "http://vllm:8000/v1"
+  #   context_window: 32768
+  #   max_output_tokens: 2048
+  #   capabilities: { native_tool_calling: true, structured_json_schema: true }
+  # deepseek_r1:
+  #   kind: chat
+  #   engine: sglang
+  #   model_id: "deepseek-ai/DeepSeek-R1-Distill-Qwen-14B"
+  #   base_url: "http://sglang:30000/v1"
+  #   context_window: 32768
+  #   max_output_tokens: 4096
+  #   capabilities: { is_reasoning_model: true, supports_system_message: false }
+  # llamacpp_mistral:
+  #   kind: chat
+  #   engine: llamacpp
+  #   model_id: "mistral-7b-instruct"
+  #   base_url: "http://llamacpp:8080/v1"
+  # lmstudio_any:
+  #   kind: chat
+  #   engine: openai_compatible        # LM Studio
+  #   model_id: "local-model"
+  #   base_url: "http://localhost:1234/v1"
+  # litellm_gateway:
+  #   kind: chat
+  #   engine: litellm
+  #   model_id: "internal-alias"
+  #   base_url: "http://litellm:4000/v1"
+  #   api_key_env: LITELLM_MASTER_KEY
+
+# Task-based routing aliases. Only chat_default is mandatory; sql_specialist and
+# fast_grader fall back to chat_default when omitted.
+routing:
+  chat_default: llama31_8b
+  sql_specialist: qwen25_coder_7b
+  fast_grader: llama32_3b
+  embedding: nomic_embed
+  reranker: bge_reranker
+
+# Weight supply-chain security
+supply_chain:
+  allowed_weight_formats: ["safetensors", "gguf"]   # .bin/.pkl/.pt/.ckpt are rejected
+  record_model_sha256: true                         # active digest logged in every audit record
+
+# Conversation-history budgeting (deterministic; see harness/context_budget_node)
+context_budget:
+  history_ratio: 0.35
+  overhead_tokens: 600
+  summarizer: extractive    # extractive (no LLM) | llm (fast_grader)

@@ -1,0 +1,35 @@
+# =============================================================================
+# rag.yaml — Modular RAG: vector store, chunking, hybrid search, reranking
+# =============================================================================
+vector_store:
+  backend: "${VECTOR_BACKEND:-qdrant}"   # qdrant | pgvector | chroma | memory (tests only)
+  collection: localshield_chunks
+  url_env: QDRANT_URL                    # qdrant: http://qdrant:6333 | pgvector: SQLAlchemy URL env name
+  # path: .localshield/chroma            # chroma persistent dir (or memory JSON file)
+  # api_key_env: QDRANT_API_KEY
+
+chunking:
+  chunk_size: 900                        # characters
+  chunk_overlap: 120
+  chunking_strategy: recursive           # recursive | markdown_header | semantic
+  semantic_breakpoint_percentile: 85
+
+retrieval:
+  hybrid_search_enabled: true            # dense + BM25 fused with Reciprocal Rank Fusion
+  rrf_k: 60
+  initial_top_k: 25
+  reranker_enabled: true                 # cross-encoder via models.yaml `reranker` (lexical fallback)
+  rerank_top_n: 5
+  min_relevance_score: 0.2               # below this => "insufficient context" (never hallucinate)
+  max_retries: 1                         # CRAG: rewrite the query once, then give up
+  lexical_scan_limit: 5000
+
+ingestion:
+  admin_roles: [admin, knowledge_admin]  # who may call POST /documents/company
+  allowed_extensions: [".pdf", ".docx", ".md", ".markdown", ".txt", ".csv", ".html", ".htm"]
+  max_upload_mb: 25
+  private_uploads_enabled: true
+  default_tenant: default
+
+embedding_fingerprint_lock: true         # block queries if embedding model != index fingerprint
+pdf_parser: pymupdf                      # pymupdf | docling

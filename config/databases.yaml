@@ -1,0 +1,149 @@
+# =============================================================================
+# databases.yaml — Non-invasive connectors to EXISTING company databases
+# =============================================================================
+# Zero schema changes are made to your databases. Every connection is:
+#   * read-only (session level + AST-level SELECT-only validation)
+#   * time-limited (query_timeout_seconds) and row-limited (max_rows)
+#   * default-deny: only `allowed_tables` exist as far as the AI is concerned
+#   * rewritten with role-based row filters + column block/mask rules via a
+#     sqlglot AST rewrite — identical on Postgres, MySQL, MSSQL, Oracle, SQLite...
+#
+# Connection URLs are read from environment variables (connection_url_env) so
+# credentials never live in YAML. Use a dedicated READ-ONLY database account.
+#
+# Row-filter placeholders (bound from the verified identity, never from the LLM):
+#   :user_id  :user_email  :user_department  :user_tenant  :user_clearance
+#   :attr_<name>   (from UserContext.attributes)
+#
+# Multiple roles: row filters are OR-ed; per row, each column takes the most
+# permissive treatment among the roles whose filter admits that row.
+# =============================================================================
+
+databases:
+  - name: company_demo
+    description: >
+      Demo company database: HR directory (employees, departments), engineering
+      projects & tickets, sales orders, and restricted compensation reviews.
+    dialect: sqlite                       # postgresql|mysql|mariadb|mssql|oracle|sqlite|snowflake|duckdb|mongodb
+    connection_url_env: COMPANY_DEMO_DB_URL   # e.g. sqlite:///examples/sample_company_db/company.db
+    read_only: true                       # the only accepted value
+    query_timeout_seconds: 10
+    max_rows: 100
+    pool_size: 5
+    use_native_rls: false                 # PostgreSQL only: SET LOCAL app.user_id/app.user_roles
+    mask_strategy: literal                # literal | null
+    mask_literal: "***MASKED***"
+
+    allowed_tables:                       # everything else is invisible (default-deny)
+      - departments
+      - employees
+      - projects
+      - tickets
+      - sales_orders
+      - compensation_reviews
+
+    table_metadata:
+      departments:
+        description: Company departments.
+        columns: { id: Department id, name: Department name }
+      employees:
+        description: Employee directory. One row per current employee.
+        columns:
+          user_id: Login/SSO subject id of the employee
+          full_name: Employee full name
+          department: Department name (matches departments.name)
+          title: Job title
+          manager_user_id: user_id of the employee's manager
+          hire_date: Date of hire (YYYY-MM-DD)
+        join_hints:
+          - "employees.department = departments.name"
+          - "employees.manager_user_id = employees.user_id (self-join for manager)"
+      projects:
+        description: Engineering and business projects.
+        join_hints: ["projects.department = departments.name"]
+      tickets:
+        description: Engineering tickets/issues assigned to employees.
+        join_hints: ["tickets.project_id = projects.id", "tickets.assignee_user_id = employees.user_id"]
+      sales_orders:
+        description: Customer sales orders with amounts and the owning sales rep.
+        join_hints: ["sales_orders.sales_rep_user_id = employees.user_id"]
+      compensation_reviews:
+        description: Annual compensation reviews (RESTRICTED).
+        sensitivity: restricted
+        require_hitl: true                # always pauses for human approval
+        join_hints: ["compensation_reviews.employee_user_id = employees.user_id"]
+
+    role_access:
+      employee:
+        allowed_tables: [departments, employees, projects, tickets]
+        blocked_columns: [employees.ssn, employees.salary]
+        masked_columns: [employees.phone]
+        row_filter_policy:
+          employees: "department = :user_department"
+          projects: "department = :user_department"
+          tickets: "assignee_user_id = :user_id"
+      engineer:
+        allowed_tables: [tickets, projects]
+        row_filter_policy:
+          tickets: "department = :user_department"
+      sales:
+        allowed_tables: [sales_orders]
+        row_filter_policy:
+          sales_orders: "sales_rep_user_id = :user_id"
+      manager:
+        allowed_tables: [employees]
+        blocked_columns: [employees.ssn]
+        masked_columns: [employees.salary]
+        row_filter_policy:
+          employees: "manager_user_id = :user_id OR user_id = :user_id"
+      hr:
+        allowed_tables: [employees, compensation_reviews]
+        masked_columns: [employees.ssn]
+        # no row filter => HR sees all employees
+      finance:
+        allowed_tables: [sales_orders, employees]
+        blocked_columns: [employees.ssn]
+        masked_columns: [employees.phone]
+      admin:
+        allowed_tables: [departments, employees, projects, tickets, sales_orders, compensation_reviews]
+
+  # ---------------------------------------------------------------------------
+  # More examples (uncomment, set the *_env variables, run `shield db introspect`)
+  # ---------------------------------------------------------------------------
+  # - name: erp_postgres
+  #   description: ERP — invoices, vendors, purchase orders.
+  #   dialect: postgresql
+  #   connection_url_env: ERP_PG_URL          # postgresql+psycopg2://ro_user:***@erp-db:5432/erp
+  #   use_native_rls: true                    # also sets app.user_id / app.user_roles per query
+  #   allowed_tables: [invoices, vendors]
+  #   role_access:
+  #     finance: { allowed_tables: [invoices, vendors] }
+  #
+  # - name: crm_mysql
+  #   dialect: mysql                          # mariadb works the same way
+  #   connection_url_env: CRM_MYSQL_URL
+  #   description: CRM — accounts, contacts, opportunities.
+  #   allowed_tables: [accounts, opportunities]
+  #   role_access:
+  #     sales:
+  #       allowed_tables: [accounts, opportunities]
+  #       row_filter_policy: { accounts: "owner_id = :user_id" }
+  #
+  # - name: hr_mssql
+  #   dialect: mssql                          # mssql+pyodbc:///?odbc_connect=...
+  #   connection_url_env: HR_MSSQL_URL
+  #   description: Legacy HR system.
+  #   allowed_tables: [dbo.staff]
+  #
+  # - name: logs_mongodb
+  #   dialect: mongodb
+  #   connection_url_env: LOGS_MONGO_URL
+  #   mongo_database: logs
+  #   description: Application event logs.
+  #   allowed_tables: [events]                # collections
+  #   role_access:
+  #     engineer:
+  #       allowed_tables: [events]
+  #       blocked_columns: [events.client_ip]
+  #       row_filter_policy:
+  #         events: { team: ":user_department" }   # Mongo filter document

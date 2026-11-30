@@ -1,0 +1,284 @@
+"""FastAPI HTTP gateway for LocalShield.
+
+Endpoints:
+- POST /api/v1/chat                : synchronous chat through the LangGraph security harness
+- POST /api/v1/chat/stream         : Server-Sent Events (SSE) streaming chat
+- POST /api/v1/documents/private   : user private knowledge upload (strictly owner_id-scoped)
+- POST /api/v1/documents/company   : admin/knowledge_admin company document upload
+- GET  /api/v1/approvals           : list HITL approvals (manager/admin)
+- POST /api/v1/approvals/{thread_id}: approve or reject a paused HITL thread
+- GET  /api/v1/admin/audit         : query append-only audit logs (admin only)
+- GET  /api/v1/health              : readiness & dependency probe
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+
+from localshield import __version__
+from localshield.api.container import AppContainer
+from localshield.api.schemas import (
+    ApprovalDecisionRequest,
+    ApprovalView,
+    ChatRequest,
+    ChatResponse,
+    DocumentUploadResponse,
+    HealthResponse,
+)
+from localshield.auth.base import AuthError, ForbiddenError, UserContext
+from localshield.config.loader import AppSettings
+from localshield.rag.loaders import LoaderError
+from localshield.rag.types import DocACL
+
+
+def create_app(
+    container: AppContainer | None = None,
+    *,
+    settings: AppSettings | None = None,
+) -> FastAPI:
+    """Create a configured FastAPI instance."""
+    owned = container is None
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        c = container or AppContainer(settings=settings)
+        app.state.container = c
+        if c.runtime is None:
+            await c.start()
+        try:
+            yield
+        finally:
+            if owned:
+                await c.close()
+
+    app = FastAPI(
+        title="LocalShield Enterprise LLM Security Harness",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    if container is not None:
+        app.state.container = container
+
+    cfg_settings = settings or (container.settings if container else AppSettings())
+    if cfg_settings.localshield_cors_origins:
+        origins = [o.strip() for o in cfg_settings.localshield_cors_origins.split(",") if o.strip()]
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+        )
+
+    def get_container(request: Request) -> AppContainer:
+        return request.app.state.container  # type: ignore[no-any-return]
+
+    async def get_current_user(
+        request: Request,
+        c: AppContainer = Depends(get_container),
+    ) -> UserContext:
+        try:
+            return await c.auth.authenticate(request.headers)
+        except AuthError as e:
+            raise HTTPException(status_code=401, detail=str(e)) from e
+
+    # ---- Health ------------------------------------------------------------
+    @app.get("/api/v1/health", response_model=HealthResponse)
+    async def health(c: AppContainer = Depends(get_container)) -> HealthResponse:
+        db_status: dict[str, bool] = {}
+        for db in c.cfg.databases.databases:
+            try:
+                db_status[db.name] = await c.databases.get(db.name).ping()
+            except Exception:  # noqa: BLE001
+                db_status[db.name] = False
+        return HealthResponse(
+            status="ok",
+            version=__version__,
+            air_gapped=c.cfg.models.air_gapped,
+            models=sorted(c.cfg.models.models),
+            databases=db_status,
+            vector_backend=c.cfg.rag.vector_store.backend,
+        )
+
+    # ---- Chat --------------------------------------------------------------
+    @app.post("/api/v1/chat", response_model=ChatResponse)
+    async def chat(
+        body: ChatRequest,
+        user: UserContext = Depends(get_current_user),
+        c: AppContainer = Depends(get_container),
+    ) -> ChatResponse:
+        assert c.runtime is not None
+        try:
+            res = await c.runtime.chat(body.query, user, session_id=body.session_id)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except PermissionError as e:
+            raise HTTPException(status_code=403, detail=str(e)) from e
+        return ChatResponse(**res.__dict__)
+
+    @app.post("/api/v1/chat/stream")
+    async def chat_stream(
+        body: ChatRequest,
+        user: UserContext = Depends(get_current_user),
+        c: AppContainer = Depends(get_container),
+    ) -> StreamingResponse:
+        assert c.runtime is not None
+
+        async def event_gen() -> AsyncIterator[str]:
+            async for evt in c.runtime.astream_chat(body.query, user, session_id=body.session_id):  # type: ignore[union-attr]
+                yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'], default=str)}\n\n"
+
+        return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+    # ---- Document ingestion ------------------------------------------------
+    @app.post("/api/v1/documents/private", response_model=DocumentUploadResponse)
+    async def upload_private_document(
+        file: UploadFile = File(...),
+        classification: str = Form("internal"),
+        user: UserContext = Depends(get_current_user),
+        c: AppContainer = Depends(get_container),
+    ) -> DocumentUploadResponse:
+        if not c.cfg.rag.ingestion.private_uploads_enabled:
+            raise HTTPException(status_code=403, detail="Private uploads are disabled by policy.")
+        eff = c.cfg.roles.resolve(list(user.roles))
+        if classification not in eff.allowed_doc_classifications:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Classification '{classification}' exceeds your permitted levels.",
+            )
+        data = await file.read()
+        acl = DocACL(
+            tenant_id=user.tenant_id,
+            visibility="private",
+            allowed_roles=[],
+            owner_id=user.user_id,  # strictly stamped from verified UserContext
+            classification=classification,
+            source_name=file.filename or "private_upload.txt",
+        )
+        try:
+            rep = await c.ingestion.ingest_bytes(data, file.filename or "upload.txt", acl)
+        except (LoaderError, ValueError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return DocumentUploadResponse(
+            doc_id=rep.doc_id,
+            status=rep.status,
+            chunks_written=rep.chunks_written,
+            ghost_chunks_deleted=rep.ghost_chunks_deleted,
+            visibility="private",
+            classification=classification,
+        )
+
+    @app.post("/api/v1/documents/company", response_model=DocumentUploadResponse)
+    async def upload_company_document(
+        file: UploadFile = File(...),
+        allowed_roles: str = Form(...),  # comma-separated roles
+        classification: str = Form("internal"),
+        visibility: str = Form("company"),
+        tenant_id: str | None = Form(None),
+        user: UserContext = Depends(get_current_user),
+        c: AppContainer = Depends(get_container),
+    ) -> DocumentUploadResponse:
+        eff = c.cfg.roles.resolve(list(user.roles))
+        if not (set(eff.roles) & set(c.cfg.rag.ingestion.admin_roles)):
+            raise HTTPException(status_code=403, detail="Only admin/knowledge_admin may upload company documents.")
+        if visibility not in ("company", "department"):
+            raise HTTPException(status_code=400, detail="visibility must be 'company' or 'department'")
+        roles_list = [r.strip() for r in allowed_roles.split(",") if r.strip()]
+        data = await file.read()
+        try:
+            acl = DocACL(
+                tenant_id=tenant_id or user.tenant_id,
+                visibility=visibility,  # type: ignore[arg-type]
+                allowed_roles=roles_list,
+                owner_id=None,
+                classification=classification,
+                source_name=file.filename or "company_upload.txt",
+            )
+            rep = await c.ingestion.ingest_bytes(data, file.filename or "upload.txt", acl)
+        except (LoaderError, ValueError) as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return DocumentUploadResponse(
+            doc_id=rep.doc_id,
+            status=rep.status,
+            chunks_written=rep.chunks_written,
+            ghost_chunks_deleted=rep.ghost_chunks_deleted,
+            visibility=visibility,
+            classification=classification,
+        )
+
+    # ---- HITL Approvals ----------------------------------------------------
+    @app.get("/api/v1/approvals", response_model=list[ApprovalView])
+    async def list_approvals(
+        status: str | None = Query("pending"),
+        user: UserContext = Depends(get_current_user),
+        c: AppContainer = Depends(get_container),
+    ) -> list[ApprovalView]:
+        eff = c.cfg.roles.resolve(list(user.roles))
+        recs = await c.audit.list_approvals(status=status)
+        visible = [
+            ApprovalView(
+                thread_id=r.thread_id,
+                request_id=r.request_id,
+                requester_user_id=r.requester_user_id,
+                approver_roles=r.approver_roles,
+                reason=r.reason,
+                action_summary={k: v for k, v in r.action_summary.items() if not k.startswith("_")},
+                status=r.status,
+                decided_by=r.decided_by,
+                decision_note=r.decision_note,
+                created_at=r.created_at,
+                decided_at=r.decided_at,
+                expires_at=r.expires_at,
+            )
+            for r in recs
+            if (set(eff.roles) & set(r.approver_roles)) or "admin" in eff.roles
+        ]
+        return visible
+
+    @app.post("/api/v1/approvals/{thread_id}", response_model=ChatResponse)
+    async def decide_approval(
+        thread_id: str,
+        body: ApprovalDecisionRequest,
+        user: UserContext = Depends(get_current_user),
+        c: AppContainer = Depends(get_container),
+    ) -> ChatResponse:
+        assert c.runtime is not None
+        try:
+            res = await c.runtime.resume_approval(thread_id, user, approved=body.approved, note=body.note)
+        except LookupError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+        except ForbiddenError as e:
+            raise HTTPException(status_code=403, detail=str(e)) from e
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
+        return ChatResponse(**res.__dict__)
+
+    # ---- Admin Audit Log ---------------------------------------------------
+    @app.get("/api/v1/admin/audit")
+    async def list_audit_logs(
+        user_id: str | None = Query(None),
+        status: str | None = Query(None),
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        user: UserContext = Depends(get_current_user),
+        c: AppContainer = Depends(get_container),
+    ) -> dict[str, Any]:
+        eff = c.cfg.roles.resolve(list(user.roles))
+        if "admin" not in eff.roles:
+            raise HTTPException(status_code=403, detail="Admin role required to read audit logs.")
+        items = await c.audit.list_logs(user_id=user_id, status=status, limit=limit, offset=offset)
+        return {"count": len(items), "items": items}
+
+    return app
+
+
+def get_asgi_app() -> FastAPI:
+    """Factory entry point for ``uvicorn localshield.api.app:get_asgi_app --factory``."""
+    return create_app()

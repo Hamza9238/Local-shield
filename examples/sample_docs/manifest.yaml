@@ -1,0 +1,27 @@
+# ACL manifest for examples/sample_docs
+# Run: shield ingest examples/sample_docs
+
+documents:
+  engineering_handbook.md:
+    visibility: department
+    allowed_roles: [engineer, manager, admin]
+    classification: internal
+    tenant_id: default
+
+  hr_benefits_policy.md:
+    visibility: company
+    allowed_roles: [employee]
+    classification: internal
+    tenant_id: default
+
+  hr_compensation_bands.md:
+    visibility: department
+    allowed_roles: [hr, admin]
+    classification: confidential
+    tenant_id: default
+
+  executive_board_memo.md:
+    visibility: department
+    allowed_roles: [admin]
+    classification: restricted
+    tenant_id: default

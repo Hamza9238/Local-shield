@@ -1,0 +1,141 @@
+# =============================================================================
+# policies.yaml — Guardrails & company rules engine (policy-as-code)
+# =============================================================================
+# Everything here is enforced deterministically in Python BEFORE and AFTER the
+# LLM runs. Nothing relies on the system prompt.
+# =============================================================================
+
+# ---- Prompt-injection / jailbreak guard -------------------------------------
+injection:
+  enabled: true
+  classifier: heuristic          # heuristic (regex+scoring, zero deps) | onnx (Prompt-Guard / DeBERTa)
+  # onnx_model_path: models/prompt-guard/model.onnx
+  # onnx_tokenizer_path: models/prompt-guard/tokenizer.json
+  threshold: 0.8
+  action: block                  # block | warn | hitl
+  scan_retrieved_chunks: true    # defend against indirect injection inside documents
+  max_input_chars: 8000
+
+# ---- PII & privacy shield (Microsoft Presidio, with built-in regex fallback) -
+pii:
+  enabled: true
+  mode: reversible_vault         # mask | redact | hash | reversible_vault
+  engine: auto                   # auto (Presidio if installed) | presidio | regex
+  language: en
+  score_threshold: 0.5
+  entities:
+    - PERSON
+    - EMAIL_ADDRESS
+    - PHONE_NUMBER
+    - CREDIT_CARD
+    - US_SSN
+    - IBAN_CODE
+    - IP_ADDRESS
+  custom_recognizers:
+    - name: EMPLOYEE_ID
+      patterns: ["EMP-[0-9]{6}"]
+    - name: PROJECT_CODENAME
+      deny_list: ["Project Aurora", "Project Nebula"]
+    - name: PATIENT_MRN
+      patterns: ["MRN[- ]?[0-9]{7,10}"]
+  apply_to: [user_input, rag_chunks, sql_results, tool_results, llm_output, audit_logs]
+  vault_ttl_seconds: 900         # ephemeral, in-memory, request-scoped placeholder map
+
+# ---- Custom content & business-rule restrictions -----------------------------
+blocked_topics:
+  - name: legal_advice
+    description: Binding legal advice must come from counsel.
+    keywords: ["legal advice", "should i sue", "is it legal to", "lawsuit strategy"]
+    refusal_template: "I can't provide legal advice ({topic}). Please contact the Legal department."
+  - name: competitor_pricing
+    keywords: ["competitor pricing", "competitor's pricing", "what will acme charge"]
+    refusal_template: "I can't speculate about competitor pricing ({topic})."
+  - name: hr_termination
+    keywords: ["terminate employee", "fire this employee", "termination decision", "who should we fire"]
+    regex: ["\\b(lay\\s?off|terminat(e|ion))\\b.{0,40}\\b(decision|list|candidates)\\b"]
+    refusal_template: "Employment termination decisions can't be made by this assistant ({topic})."
+    exempt_roles: [hr]
+
+input_regex_rules:
+  - name: leaked_api_key_in_prompt
+    pattern: "(?:sk|pk|api|key|tok)[-_][A-Za-z0-9]{20,}"
+    action: mask
+    replacement: "[SECRET]"
+  - name: private_key_block
+    pattern: "-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    action: block
+    message: "Private keys must never be pasted into the assistant."
+
+output_regex_rules:
+  - name: internal_secret_prefix
+    pattern: "\\bINTSEC-[A-Za-z0-9]{8,}\\b"
+    action: block
+    message: "Response contained an internal secret."
+  - name: aws_access_key
+    pattern: "\\bAKIA[0-9A-Z]{16}\\b"
+    action: mask
+    replacement: "[SECRET]"
+  - name: competitor_names
+    pattern: "\\b(AcmeCorp|GlobexInc)\\b"
+    action: flag
+    message: "Competitor mentioned."
+
+mandatory_disclaimers:
+  - name: finance
+    text: "Financial figures are provided for internal information only and are not financial advice."
+    when:
+      tables: [sales_orders]
+      keywords: ["revenue", "invoice", "forecast"]
+  - name: hr_sensitive
+    text: "This response may include confidential HR information. Handle according to company policy."
+    when:
+      tables: [employees, compensation_reviews]
+      doc_classifications: [confidential, restricted]
+  - name: medical
+    text: "This is not medical advice."
+    when:
+      keywords: ["diagnosis", "medical", "patient"]
+
+# ---- Grounding / hallucination control ---------------------------------------
+grounding_policy:
+  mode: strict                   # strict => refuse unsupported claims | balanced => warn only
+  checker: lexical               # lexical (local, fast) | llm (fast_grader) | both
+  min_support: 0.55
+  max_regenerations: 1
+  max_retries: 3                 # deterministic SQL-retry cap
+
+# ---- Human-in-the-loop approvals (pauses LangGraph via interrupt()) ----------
+hitl:
+  enabled: true
+  approval_ttl_hours: 24
+  rules:
+    - name: restricted_tables
+      when: { classifications: [restricted] }       # tables with sensitivity: restricted
+      approver_roles: [admin]
+      reason: "Query touches a restricted table"
+    - name: write_or_webhook_tools
+      when: { tools: [notify_webhook] }
+      approver_roles: [manager, admin]
+      reason: "Tool performs an outbound side effect"
+    - name: large_result_sets
+      when: { min_rows: 90 }
+      approver_roles: [manager, admin]
+      reason: "Result set exceeds the sensitivity threshold"
+
+# ---- Custom Python policy hooks (plugins/policies/*.py) ----------------------
+hooks:
+  plugin_dir: plugins/policies
+  enabled: [example_hook]
+  fail_closed: true
+
+# ---- Audit & observability ---------------------------------------------------
+audit:
+  record_reasoning: false        # store sanitized <think> traces in audit details
+  thread_ttl_days: 30            # nightly TTL cleanup of LangGraph checkpoints
+  telemetry:
+    enabled: false
+    # otlp_endpoint: "http://langfuse:3000/api/public/otel"   # self-hosted Langfuse (OTLP)
+    service_name: localshield
+    capture_content: false
+
+default_refusal: "I'm sorry, but I can't help with that request."

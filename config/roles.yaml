@@ -1,0 +1,76 @@
+# =============================================================================
+# roles.yaml — Role hierarchy, quotas, document classifications, permissions
+# =============================================================================
+# Roles come from the verified identity (OIDC claim / LDAP group / API key
+# profile). Unknown roles are dropped. A user with no known role gets nothing.
+#
+# `inherits` builds a hierarchy. Effective permissions are the most-permissive
+# union across all (expanded) roles; quotas take the maximum.
+# Use "*" in allowed_tools / allowed_databases for "everything".
+# =============================================================================
+
+classification_levels: [public, internal, confidential, restricted]   # low -> high
+
+defaults:                       # fail-closed defaults for unset quota fields
+  requests_per_minute: 20
+  max_tokens_per_day: 50000
+  max_agent_steps: 8
+  allowed_tools: []
+  allowed_databases: []
+  allowed_doc_classifications: [public]
+  can_view_unmasked_pii: false
+
+roles:
+  employee:
+    description: Any authenticated employee.
+    requests_per_minute: 20
+    max_tokens_per_day: 60000
+    max_agent_steps: 8
+    allowed_tools: [rag_search, sql_query, schema_inspector, company_holiday_calendar]
+    allowed_databases: [company_demo]
+    allowed_doc_classifications: [public, internal]
+    can_view_unmasked_pii: false
+
+  engineer:
+    inherits: [employee]
+    max_tokens_per_day: 120000
+    max_agent_steps: 10
+    allowed_doc_classifications: [public, internal]
+
+  sales:
+    inherits: [employee]
+    max_tokens_per_day: 80000
+
+  manager:
+    inherits: [employee]
+    requests_per_minute: 30
+    max_tokens_per_day: 150000
+    allowed_doc_classifications: [public, internal, confidential]
+
+  hr:
+    inherits: [employee]
+    requests_per_minute: 30
+    max_tokens_per_day: 150000
+    allowed_doc_classifications: [public, internal, confidential, restricted]
+    can_view_unmasked_pii: true
+
+  finance:
+    inherits: [employee]
+    requests_per_minute: 30
+    max_tokens_per_day: 150000
+    allowed_doc_classifications: [public, internal, confidential]
+    can_view_unmasked_pii: false
+
+  knowledge_admin:
+    inherits: [employee]
+    description: May ingest company-wide documents.
+
+  admin:
+    inherits: [manager, hr, finance, engineer, knowledge_admin]
+    requests_per_minute: 60
+    max_tokens_per_day: 500000
+    max_agent_steps: 12
+    allowed_tools: ["*"]
+    allowed_databases: ["*"]
+    allowed_doc_classifications: [public, internal, confidential, restricted]
+    can_view_unmasked_pii: true

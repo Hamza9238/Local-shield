@@ -1,0 +1,63 @@
+# =============================================================================
+# auth.yaml — Pluggable authentication providers
+# =============================================================================
+# Providers are tried in order; the first that recognises the credential wins.
+# A UserContext (user_id, email, roles, department, clearance_level, tenant_id,
+# attributes) is produced by the Auth Gateway and passed ONLY through
+# LangGraph RunnableConfig["configurable"]["user_context"]. The LLM can never
+# set or override it.
+#
+# `dev_local` is REFUSED at startup when APP_ENV=production.
+# =============================================================================
+
+providers:
+  # ---- Local development / automated tests (NOT for production) --------------
+  - type: dev_local
+    name: dev_local
+    secret_env: LOCALSHIELD_DEV_JWT_SECRET   # `shield dev-token --user alice --roles hr`
+    issuer: localshield-dev
+    audience: localshield
+
+  # ---- OIDC / JWT (Keycloak, Okta, Auth0, Microsoft Entra ID) ----------------
+  # - type: oidc_jwt
+  #   name: keycloak
+  #   issuer: "https://sso.corp.example/realms/corp"
+  #   jwks_url: "https://sso.corp.example/realms/corp/protocol/openid-connect/certs"
+  #   audience: localshield
+  #   algorithms: [RS256]
+  #   user_id_claim: sub
+  #   email_claim: email
+  #   roles_claim: realm_access.roles        # dotted path supported
+  #   department_claim: department
+  #   tenant_claim: tenant_id
+  #   default_tenant: default
+  #   attribute_claims: { cost_center: cost_center, region: region }   # -> :attr_cost_center
+  #
+  # Okta:    roles_claim: groups        Entra ID: roles_claim: roles / groups
+  # Auth0:   roles_claim: "https://corp.example/roles"
+
+  # ---- LDAP / Active Directory (Authorization: Basic ...) --------------------
+  # - type: ldap_ad
+  #   name: corp_ad
+  #   server_uri: "ldaps://ad.corp.example"
+  #   bind_dn_env: LDAP_BIND_DN
+  #   bind_password_env: LDAP_BIND_PASSWORD
+  #   user_search_base: "OU=Users,DC=corp,DC=example"
+  #   user_filter: "(sAMAccountName={username})"
+  #   group_role_map:
+  #     "CN=HR,OU=Groups,DC=corp,DC=example": hr
+  #     "CN=Engineering,OU=Groups,DC=corp,DC=example": engineer
+
+  # ---- Hashed service-to-service API keys ------------------------------------
+  # Generate with `shield api-key generate`, store only the sha256 hash here.
+  # - type: api_key
+  #   name: services
+  #   header: X-API-Key
+  #   keys:
+  #     - name: reporting-bot
+  #       key_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  #       profile:
+  #         user_id: svc-reporting
+  #         roles: [finance]
+  #         department: finance
+  #         tenant_id: default

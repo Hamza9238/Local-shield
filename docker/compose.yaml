@@ -1,0 +1,152 @@
+# =============================================================================
+# LocalShield Air-Gapped Docker Compose Stack
+# =============================================================================
+# All model inference, vector storage, internal audit DB, and telemetry run on
+# `internal_net` (`internal: true` -> ZERO outbound internet egress). Only the
+# gateway attaches to `edge_net` to accept authenticated requests.
+#
+# Usage examples:
+#   docker compose -f docker/compose.yaml --profile ollama --profile qdrant up -d
+#   docker compose -f docker/compose.yaml --profile vllm --profile pgvector up -d
+#   docker compose -f docker/compose.yaml --profile llamacpp --profile qdrant --profile langfuse up -d
+# =============================================================================
+
+networks:
+  internal_net:
+    driver: bridge
+    internal: true          # air-gapped: no outbound internet access
+  edge_net:
+    driver: bridge
+
+volumes:
+  pg_internal_data:
+  qdrant_data:
+  ollama_models:
+  localshield_data:
+  langfuse_pg_data:
+
+services:
+  # ---- LocalShield Security Harness Gateway ---------------------------------
+  gateway:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.gateway
+    image: localshield/gateway:latest
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    ports:
+      - "${LOCALSHIELD_PORT:-8000}:8000"
+    env_file:
+      - ../.env
+    environment:
+      APP_ENV: "${APP_ENV:-production}"
+      LOCALSHIELD_INTERNAL_DB_URL: "postgresql+psycopg2://localshield:${INTERNAL_DB_PASSWORD:-change_me}@internal-postgres:5432/localshield"
+      LOCALSHIELD_CHECKPOINT_BACKEND: "postgres"
+      LOCALSHIELD_CHECKPOINT_POSTGRES_URL: "postgresql://localshield:${INTERNAL_DB_PASSWORD:-change_me}@internal-postgres:5432/localshield"
+      QDRANT_URL: "http://qdrant:6333"
+      OLLAMA_BASE_URL: "http://ollama:11434"
+    volumes:
+      - ../config:/app/config:ro
+      - ../plugins:/app/plugins:ro
+      - localshield_data:/var/lib/localshield
+    depends_on:
+      internal-postgres:
+        condition: service_healthy
+    networks: [internal_net, edge_net]
+
+  # ---- Internal PostgreSQL (audit_logs + LangGraph checkpoints + pgvector) --
+  internal-postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: localshield
+      POSTGRES_PASSWORD: "${INTERNAL_DB_PASSWORD:-change_me}"
+      POSTGRES_DB: localshield
+    volumes:
+      - pg_internal_data:/var/lib/postgresql/data
+      - ./init-internal-db.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U localshield -d localshield"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [internal_net]
+
+  # ---- Vector Store Profile: Qdrant (default) -------------------------------
+  qdrant:
+    profiles: ["qdrant"]
+    image: qdrant/qdrant:v1.12.5
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks: [internal_net]
+
+  # ---- Vector Store Profile: pgvector (uses internal-postgres directly) -----
+  pgvector-ready:
+    profiles: ["pgvector"]
+    image: alpine:3.20
+    command: ["sh", "-c", "echo pgvector uses internal-postgres; sleep infinity"]
+    depends_on:
+      internal-postgres:
+        condition: service_healthy
+    networks: [internal_net]
+
+  # ---- Inference Engine Profile: Ollama -------------------------------------
+  ollama:
+    profiles: ["ollama"]
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    volumes:
+      - ollama_models:/root/.ollama
+    networks: [internal_net]
+
+  # ---- Inference Engine Profile: vLLM (GPU) ---------------------------------
+  vllm:
+    profiles: ["vllm"]
+    image: vllm/vllm-openai:latest
+    restart: unless-stopped
+    command: ["--model", "${VLLM_MODEL:-/models/qwen2.5-14b-instruct}", "--host", "0.0.0.0", "--port", "8000"]
+    volumes:
+      - "${LOCAL_MODELS_DIR:-./models}:/models:ro"
+    networks: [internal_net]
+
+  # ---- Inference Engine Profile: llama.cpp server (GGUF) --------------------
+  llamacpp:
+    profiles: ["llamacpp"]
+    image: ghcr.io/ggerganov/llama.cpp:server
+    restart: unless-stopped
+    command: ["-m", "/models/${GGUF_MODEL:-model.gguf}", "--host", "0.0.0.0", "--port", "8080", "-c", "8192"]
+    volumes:
+      - "${LOCAL_MODELS_DIR:-./models}:/models:ro"
+    networks: [internal_net]
+
+  # ---- Observability Profile: Self-hosted Langfuse (air-gapped OTLP) --------
+  langfuse:
+    profiles: ["langfuse"]
+    image: langfuse/langfuse:2
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: "postgresql://langfuse:${LANGFUSE_DB_PASSWORD:-change_me}@langfuse-db:5432/langfuse"
+      NEXTAUTH_SECRET: "${LANGFUSE_NEXTAUTH_SECRET:-change_me_32_chars_minimum_secret}"
+      SALT: "${LANGFUSE_SALT:-change_me_salt}"
+      NEXTAUTH_URL: "http://localhost:3000"
+      TELEMETRY_ENABLED: "false"
+    ports:
+      - "3000:3000"
+    depends_on: [langfuse-db]
+    networks: [internal_net, edge_net]
+
+  langfuse-db:
+    profiles: ["langfuse"]
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: "${LANGFUSE_DB_PASSWORD:-change_me}"
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse_pg_data:/var/lib/postgresql/data
+    networks: [internal_net]

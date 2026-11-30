@@ -1,0 +1,42 @@
+# =============================================================================
+# tools.yaml — Built-in, plugin and MCP tool registry
+# =============================================================================
+# A tool is callable only if BOTH hold:
+#   1. roles.yaml grants the user's role `allowed_tools` containing the tool name
+#   2. the tool's own `allowed_roles` here includes one of the user's roles ("*" = any)
+# Each tool has a timeout, optional HITL gate, and strict Pydantic input/output schemas.
+# =============================================================================
+
+builtin:
+  rag_search:        { enabled: true, allowed_roles: ["*"], timeout_seconds: 30 }
+  sql_query:         { enabled: true, allowed_roles: ["*"], timeout_seconds: 30 }
+  nosql_query:       { enabled: true, allowed_roles: ["*"], timeout_seconds: 30 }
+  schema_inspector:  { enabled: true, allowed_roles: ["*"], timeout_seconds: 10 }
+
+# Drop-in Python tools: put a module in plugins/tools/ exposing `TOOLS = [MyTool()]`
+# (subclasses of localshield.tools.base.BaseTool), then register it here.
+plugin_dir: plugins/tools
+plugins:
+  - module: example_tool
+    enabled: true
+    allowed_roles: ["*"]
+    timeout_seconds: 10
+    require_hitl: false
+
+# MCP (Model Context Protocol) servers — internal hosts only. Tools must be
+# declared explicitly with an allowlist and strict input/output schemas.
+mcp_servers: []
+  # - name: internal_wiki
+  #   transport: stdio
+  #   command: "python"
+  #   args: ["-m", "internal_wiki_mcp"]
+  #   tools:
+  #     - name: search_wiki
+  #       description: Search the internal wiki.
+  #       allowed_roles: [employee]
+  #       timeout_seconds: 15
+  #       require_hitl: false
+  #       input_schema:
+  #         query: { type: string, required: true, max_length: 200 }
+  #       output_schema:
+  #         result: { type: string }

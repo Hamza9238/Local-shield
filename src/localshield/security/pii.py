@@ -1,0 +1,354 @@
+"""PII & privacy shield: Presidio (when installed) or a built-in regex engine, plus an ephemeral vault.
+
+Design rules
+* Raw PII never reaches an LLM prompt, a persistent checkpoint, a log, or an audit row.
+* The *vault* maps request-scoped placeholders (``<EMAIL_ADDRESS_1>``) back to originals. It lives in
+  process memory only, is keyed by request id, expires after ``vault_ttl_seconds`` and is destroyed
+  as soon as the response is produced. Restoration happens ONLY in the final HTTP payload and ONLY
+  for users whose role has ``can_view_unmasked_pii``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import os
+import re
+import secrets
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from localshield.config.schemas import PIIConfig
+
+log = logging.getLogger("localshield.pii")
+
+
+@dataclass(frozen=True)
+class Finding:
+    entity: str
+    start: int
+    end: int
+    score: float
+
+
+# --------------------------------------------------------------------------- #
+# Vault
+# --------------------------------------------------------------------------- #
+
+
+class PIIVault:
+    """Request-scoped placeholder store. Never persisted."""
+
+    def __init__(self, request_id: str, *, reversible: bool, ttl_seconds: int, salt: bytes) -> None:
+        self.request_id = request_id
+        self.reversible = reversible
+        self.expires_at = time.monotonic() + ttl_seconds
+        self._salt = salt
+        self._counters: dict[str, int] = {}
+        self._fwd: dict[str, str] = {}  # hmac(original) -> placeholder (no raw values)
+        self._rev: dict[str, str] = {}  # placeholder -> original (ONLY when reversible)
+        self._lock = threading.Lock()
+
+    def _key(self, entity: str, original: str) -> str:
+        return hmac.new(self._salt, f"{entity}\x00{original}".encode(), hashlib.sha256).hexdigest()
+
+    def placeholder_for(self, entity: str, original: str) -> str:
+        key = self._key(entity, original)
+        with self._lock:
+            ph = self._fwd.get(key)
+            if ph is None:
+                n = self._counters.get(entity, 0) + 1
+                self._counters[entity] = n
+                ph = f"<{entity}_{n}>"
+                self._fwd[key] = ph
+                if self.reversible:
+                    self._rev[ph] = original
+            return ph
+
+    def restore(self, text: str) -> str:
+        """Replace placeholders with originals (no-op unless reversible)."""
+        if not self.reversible or not self._rev:
+            return text
+        pattern = re.compile("|".join(re.escape(p) for p in sorted(self._rev, key=len, reverse=True)))
+        return pattern.sub(lambda m: self._rev[m.group(0)], text)
+
+    @property
+    def expired(self) -> bool:
+        return time.monotonic() > self.expires_at
+
+    def __len__(self) -> int:
+        return len(self._fwd)
+
+    def __repr__(self) -> str:  # never leak contents in logs
+        return f"<PIIVault request={self.request_id} entries={len(self._fwd)} reversible={self.reversible}>"
+
+
+class VaultRegistry:
+    """Process-local registry of live vaults. Entries are destroyed after each request."""
+
+    def __init__(self) -> None:
+        self._vaults: dict[str, PIIVault] = {}
+        self._lock = threading.Lock()
+
+    def put(self, vault: PIIVault) -> None:
+        with self._lock:
+            self._purge_locked()
+            self._vaults[vault.request_id] = vault
+
+    def get(self, request_id: str | None) -> PIIVault | None:
+        if not request_id:
+            return None
+        with self._lock:
+            v = self._vaults.get(request_id)
+            if v and v.expired:
+                self._vaults.pop(request_id, None)
+                return None
+            return v
+
+    def destroy(self, request_id: str | None) -> None:
+        if request_id:
+            with self._lock:
+                v = self._vaults.pop(request_id, None)
+                if v:
+                    v._rev.clear()
+                    v._fwd.clear()
+
+    def _purge_locked(self) -> None:
+        for rid in [r for r, v in self._vaults.items() if v.expired]:
+            self._vaults.pop(rid, None)
+
+    def __len__(self) -> int:
+        return len(self._vaults)
+
+
+# --------------------------------------------------------------------------- #
+# Detection engines
+# --------------------------------------------------------------------------- #
+
+
+def _luhn_ok(digits: str) -> bool:
+    nums = [int(c) for c in digits if c.isdigit()]
+    if not 13 <= len(nums) <= 19:
+        return False
+    total = 0
+    for i, n in enumerate(reversed(nums)):
+        if i % 2 == 1:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def _iban_ok(raw: str) -> bool:
+    s = re.sub(r"\s+", "", raw).upper()
+    if not 15 <= len(s) <= 34:
+        return False
+    rearr = s[4:] + s[:4]
+    try:
+        num = "".join(str(int(c, 36)) for c in rearr)
+    except ValueError:
+        return False
+    return int(num) % 97 == 1
+
+
+def _ssn_ok(raw: str) -> bool:
+    d = re.sub(r"\D", "", raw)
+    if len(d) != 9:
+        return False
+    area, group, serial = d[:3], d[3:5], d[5:]
+    return area not in {"000", "666"} and not area.startswith("9") and group != "00" and serial != "0000"
+
+
+def _ip_ok(raw: str) -> bool:
+    parts = raw.split(".")
+    return len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts)
+
+
+@dataclass
+class _Rule:
+    entity: str
+    pattern: re.Pattern[str]
+    score: float
+    validate: Any = None
+
+
+_BUILTIN_RULES: list[_Rule] = [
+    _Rule("EMAIL_ADDRESS", re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), 0.95),
+    _Rule("US_SSN", re.compile(r"\b\d{3}[- ]\d{2}[- ]\d{4}\b"), 0.85, _ssn_ok),
+    _Rule("CREDIT_CARD", re.compile(r"\b(?:\d[ -]?){13,19}\b"), 0.9, _luhn_ok),
+    _Rule("IBAN_CODE", re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\b"), 0.9, _iban_ok),
+    _Rule("IP_ADDRESS", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), 0.8, _ip_ok),
+    _Rule(
+        "PHONE_NUMBER",
+        re.compile(r"(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?|\d{2,4}[ .-])\d{3,4}[ .-]\d{3,4}(?!\w)"),
+        0.7,
+    ),
+    # Fallback PERSON heuristic: honorific + capitalised names, or "name is X Y". Install Presidio for NER.
+    _Rule(
+        "PERSON",
+        re.compile(
+            r"\b(?:(?:Mr|Mrs|Ms|Miss|Dr|Prof)\.?\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?"
+            r"|(?:(?i:my name is|name is|employee|contact|manager|signed by)\s+)[A-Z][a-z]+\s+[A-Z][a-z]+)\b"
+        ),
+        0.6,
+    ),
+]
+
+
+class Engine(Protocol):
+    def analyze(self, text: str, entities: list[str], language: str) -> list[Finding]: ...
+
+
+class RegexEngine:
+    """Zero-dependency detector for the standard entity set (with checksum validation)."""
+
+    def analyze(self, text: str, entities: list[str], language: str) -> list[Finding]:
+        wanted = set(entities)
+        out: list[Finding] = []
+        for rule in _BUILTIN_RULES:
+            if rule.entity not in wanted:
+                continue
+            for m in rule.pattern.finditer(text):
+                if rule.validate and not rule.validate(m.group(0)):
+                    continue
+                start, end = m.start(), m.end()
+                if rule.entity == "PERSON":  # drop the cue words from the span
+                    cue = re.match(r"(?i:my name is|name is|employee|contact|manager|signed by)\s+", m.group(0))
+                    if cue:
+                        start += cue.end()
+                out.append(Finding(rule.entity, start, end, rule.score))
+        return out
+
+
+class PresidioEngine:
+    """Thin wrapper over Microsoft Presidio's AnalyzerEngine (fully local, spaCy NER)."""
+
+    def __init__(self, language: str) -> None:
+        from presidio_analyzer import AnalyzerEngine  # type: ignore[import-not-found]
+
+        self._analyzer = AnalyzerEngine(supported_languages=[language])
+
+    def analyze(self, text: str, entities: list[str], language: str) -> list[Finding]:
+        res = self._analyzer.analyze(text=text, entities=entities, language=language)
+        return [Finding(r.entity_type, r.start, r.end, float(r.score)) for r in res]
+
+
+def build_engine(cfg: PIIConfig) -> Engine:
+    if cfg.engine in ("auto", "presidio"):
+        try:
+            return PresidioEngine(cfg.language)
+        except Exception as e:  # ImportError or missing spaCy model
+            if cfg.engine == "presidio":
+                raise RuntimeError(f"pii.engine=presidio but Presidio is unavailable: {e}") from e
+            log.warning(
+                "Presidio unavailable (%s) — using built-in regex PII engine. PERSON detection is weak; "
+                "install localshield[presidio] + a spaCy model for production.", e,
+            )
+    return RegexEngine()
+
+
+# --------------------------------------------------------------------------- #
+# Shield
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class PIIShield:
+    cfg: PIIConfig
+    engine: Engine = field(default_factory=RegexEngine)
+    _salt: bytes = field(default=b"", repr=False)
+
+    def __post_init__(self) -> None:
+        env_salt = os.environ.get(self.cfg.hash_salt_env)
+        self._salt = env_salt.encode() if env_salt else secrets.token_bytes(32)
+        self._custom = self._compile_custom()
+
+    @classmethod
+    def from_config(cls, cfg: PIIConfig) -> PIIShield:
+        return cls(cfg=cfg, engine=build_engine(cfg) if cfg.enabled else RegexEngine())
+
+    # -- vault -------------------------------------------------------------- #
+    def new_vault(self, request_id: str, *, can_unmask: bool) -> PIIVault:
+        reversible = self.cfg.mode == "reversible_vault" and can_unmask
+        return PIIVault(request_id, reversible=reversible, ttl_seconds=self.cfg.vault_ttl_seconds, salt=self._salt)
+
+    # -- detection ---------------------------------------------------------- #
+    def _compile_custom(self) -> list[tuple[str, re.Pattern[str], float]]:
+        out: list[tuple[str, re.Pattern[str], float]] = []
+        for rec in self.cfg.custom_recognizers:
+            for p in rec.patterns:
+                out.append((rec.name, re.compile(p), rec.score))
+            for term in rec.deny_list:
+                out.append((rec.name, re.compile(re.escape(term), re.I), rec.score))
+        return out
+
+    def detect(self, text: str) -> list[Finding]:
+        """Detect PII regardless of ``apply_to`` (used by the leak check)."""
+        if not self.cfg.enabled or not text:
+            return []
+        found = [
+            f
+            for f in self.engine.analyze(text, self.cfg.entities, self.cfg.language)
+            if f.score >= self.cfg.score_threshold
+        ]
+        for name, pat, score in self._custom:
+            found += [Finding(name, m.start(), m.end(), score) for m in pat.finditer(text)]
+        return _resolve_overlaps(found)
+
+    # -- sanitisation -------------------------------------------------------- #
+    def applies(self, where: str) -> bool:
+        return self.cfg.enabled and where in self.cfg.apply_to
+
+    def _replacement(self, f: Finding, original: str, vault: PIIVault | None) -> str:
+        mode = self.cfg.mode
+        if mode == "reversible_vault":
+            if vault is not None:
+                return vault.placeholder_for(f.entity, original)
+            return f"<{f.entity}>"
+        if mode == "redact":
+            return f"[{f.entity}]"
+        if mode == "hash":
+            digest = hmac.new(self._salt, original.encode(), hashlib.sha256).hexdigest()[:10]
+            return f"<{f.entity}:{digest}>"
+        # mask: keep shape, keep last 4 of digit-like values
+        if f.entity in {"CREDIT_CARD", "PHONE_NUMBER", "US_SSN", "IBAN_CODE"} and len(original) > 4:
+            return "*" * (len(original) - 4) + original[-4:]
+        return "*" * len(original)
+
+    def sanitize(self, text: str, *, where: str, vault: PIIVault | None = None, force: bool = False) -> str:
+        if not text or not (force or self.applies(where)):
+            return text
+        findings = self.detect(text)
+        if not findings:
+            return text
+        out, last = [], 0
+        for f in sorted(findings, key=lambda x: x.start):
+            out.append(text[last : f.start])
+            out.append(self._replacement(f, text[f.start : f.end], vault))
+            last = f.end
+        out.append(text[last:])
+        return "".join(out)
+
+    def sanitize_obj(self, obj: Any, *, where: str, vault: PIIVault | None = None) -> Any:
+        """Recursively sanitise strings inside dicts/lists/tuples."""
+        if isinstance(obj, str):
+            return self.sanitize(obj, where=where, vault=vault)
+        if isinstance(obj, dict):
+            return {k: self.sanitize_obj(v, where=where, vault=vault) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [self.sanitize_obj(v, where=where, vault=vault) for v in obj]
+        return obj
+
+
+def _resolve_overlaps(findings: list[Finding]) -> list[Finding]:
+    """Keep the highest-scoring / longest finding among overlapping spans."""
+    ordered = sorted(findings, key=lambda f: (-(f.end - f.start), -f.score, f.start))
+    kept: list[Finding] = []
+    for f in ordered:
+        if all(f.end <= k.start or f.start >= k.end for k in kept):
+            kept.append(f)
+    return sorted(kept, key=lambda f: f.start)

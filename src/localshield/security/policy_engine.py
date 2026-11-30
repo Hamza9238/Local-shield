@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Literal
 
 from localshield.config.schemas import (
     BlockedTopic,
@@ -92,7 +93,7 @@ class PolicyEngine:
             rx = compiled[rule.name]
             if not rx.search(text):
                 continue
-            sev = "block" if rule.action == "block" else "warn"
+            sev: Literal["warn", "block"] = "block" if rule.action == "block" else "warn"
             violations.append({"stage": stage, "rule": f"regex:{rule.name}", "severity": sev, "message": rule.message})
             if rule.action == "block":
                 blocked, message = True, rule.message

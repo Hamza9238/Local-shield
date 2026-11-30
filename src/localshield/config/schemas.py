@@ -315,7 +315,7 @@ def _placeholders_in_predicate(pred: str | dict[str, Any], db: DatabaseConfig) -
         tree = sqlglot.parse_one(pred, read=db.sqlglot_dialect)
     except sqlglot.errors.SqlglotError as e:
         raise ValueError(f"unparseable row-filter predicate '{pred}': {e}") from e
-    for node in tree.find_all(exp.Subquery, exp.Select):
+    for _node in tree.find_all(exp.Subquery, exp.Select):
         raise ValueError("row-filter predicates must not contain subqueries")
     for p in tree.find_all(exp.Placeholder):
         found.add(str(p.name))
@@ -507,7 +507,7 @@ class LDAPProviderConfig(StrictModel):
     server_uri: str
     use_ssl: bool = True
     bind_dn_env: str = "LDAP_BIND_DN"
-    bind_password_env: str = "LDAP_BIND_PASSWORD"
+    bind_password_env: str = "LDAP_BIND_PASSWORD"  # noqa: S105
     user_search_base: str
     user_filter: str = "(sAMAccountName={username})"
     group_attribute: str = "memberOf"
@@ -533,7 +533,7 @@ class APIKeyProviderConfig(StrictModel):
 class DevLocalProviderConfig(StrictModel):
     type: Literal["dev_local"]
     name: str = "dev_local"
-    secret_env: str = "LOCALSHIELD_DEV_JWT_SECRET"
+    secret_env: str = "LOCALSHIELD_DEV_JWT_SECRET"  # noqa: S105
     issuer: str = "localshield-dev"
     audience: str = "localshield"
 
@@ -608,7 +608,8 @@ class PIIConfig(StrictModel):
     engine: Literal["auto", "presidio", "regex"] = "auto"
     language: str = "en"
     entities: list[str] = [
-        "PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "US_SSN", "IBAN_CODE", "IP_ADDRESS",
+        "PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "US_SSN",
+        "NATIONAL_ID", "STREET_ADDRESS", "IBAN_CODE", "IP_ADDRESS",
     ]
     score_threshold: float = Field(default=0.5, ge=0, le=1)
     custom_recognizers: list[CustomRecognizer] = []
@@ -881,17 +882,17 @@ class AppConfig(StrictModel):
         db_names = {d.name for d in self.databases.databases}
         problems: list[str] = []
         for d in self.databases.databases:
-            for r in d.role_access:
-                if r not in roles:
-                    problems.append(f"databases.{d.name}.role_access: unknown role '{r}'")
-        for rn, r in self.roles.roles.items():
-            for dbn in r.allowed_databases:
+            for r_name in d.role_access:
+                if r_name not in roles:
+                    problems.append(f"databases.{d.name}.role_access: unknown role '{r_name}'")
+        for rn, role_cfg in self.roles.roles.items():
+            for dbn in role_cfg.allowed_databases:
                 if dbn != "*" and dbn not in db_names:
                     problems.append(f"roles.{rn}.allowed_databases: unknown database '{dbn}'")
-        for r in self.policies.hitl.rules:
-            for ar in r.approver_roles:
+        for hrule in self.policies.hitl.rules:
+            for ar in hrule.approver_roles:
                 if ar not in roles:
-                    problems.append(f"policies.hitl.{r.name}: unknown approver role '{ar}'")
+                    problems.append(f"policies.hitl.{hrule.name}: unknown approver role '{ar}'")
         for ar in self.rag.ingestion.admin_roles:
             if ar not in roles:
                 problems.append(f"rag.ingestion.admin_roles: unknown role '{ar}'")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import hashlib
 import logging
@@ -167,30 +168,34 @@ class IngestionService:
     ) -> SyncReport:
         """Ingest a folder of files using an optional ``manifest.yaml`` mapping file -> ACL."""
         root = Path(directory)
-        if not root.is_dir():
-            raise FileNotFoundError(f"directory not found: {root}")
-        manifest: dict[str, dict[str, Any]] = {}
         mp = Path(manifest_path) if manifest_path else root / "manifest.yaml"
-        if mp.is_file():
-            raw = yaml.safe_load(mp.read_text(encoding="utf-8")) or {}
-            docs = raw.get("documents", raw) if isinstance(raw, dict) else {}
-            if isinstance(docs, dict):
-                manifest = docs
-            elif isinstance(docs, list):
-                manifest = {str(item["file"]): item for item in docs if isinstance(item, dict) and "file" in item}
 
-        allowed_exts = {e.lower() for e in self.cfg.ingestion.allowed_extensions}
+        def _scan_dir() -> tuple[dict[str, dict[str, Any]], list[tuple[str, str, bytes]]]:
+            if not root.is_dir():
+                raise FileNotFoundError(f"directory not found: {root}")
+            mf: dict[str, dict[str, Any]] = {}
+            if mp.is_file():
+                raw = yaml.safe_load(mp.read_text(encoding="utf-8")) or {}
+                docs = raw.get("documents", raw) if isinstance(raw, dict) else {}
+                if isinstance(docs, dict):
+                    mf = docs
+                elif isinstance(docs, list):
+                    mf = {str(item["file"]): item for item in docs if isinstance(item, dict) and "file" in item}
+            allowed = {e.lower() for e in self.cfg.ingestion.allowed_extensions}
+            items: list[tuple[str, str, bytes]] = []
+            for p in sorted(root.rglob("*")):
+                if not p.is_file() or p.name == "manifest.yaml" or p.suffix.lower() not in allowed:
+                    continue
+                items.append((p.relative_to(root).as_posix(), p.name, p.read_bytes()))
+            return mf, items
+
+        manifest, files = await asyncio.to_thread(_scan_dir)
         report = SyncReport()
         seen_ids: set[str] = set()
         tenant = default_acl.tenant_id if default_acl else self.cfg.ingestion.default_tenant
 
-        for path in sorted(root.rglob("*")):
-            if not path.is_file() or path.name == "manifest.yaml":
-                continue
-            if path.suffix.lower() not in allowed_exts:
-                continue
-            rel = path.relative_to(root).as_posix()
-            entry = manifest.get(rel) or manifest.get(path.name)
+        for rel, fname, raw_bytes in files:
+            entry = manifest.get(rel) or manifest.get(fname)
             try:
                 if entry:
                     acl = DocACL(
@@ -206,7 +211,7 @@ class IngestionService:
                 else:
                     report.errors.append(f"{rel}: no ACL entry in manifest.yaml and no default ACL provided")
                     continue
-                res = await self.ingest_bytes(path.read_bytes(), path.name, acl, force=force)
+                res = await self.ingest_bytes(raw_bytes, fname, acl, force=force)
                 seen_ids.add(res.doc_id)
                 report.reports.append(res)
                 if res.status == "ingested":

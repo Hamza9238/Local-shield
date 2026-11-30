@@ -30,7 +30,7 @@ def _escape_filter(value: str) -> str:
 
 def _default_factory(uri: str, dn: str, password: str, use_ssl: bool) -> Any:
     try:
-        import ldap3  # type: ignore[import-untyped]
+        import ldap3
     except ImportError as e:  # pragma: no cover
         raise RuntimeError("install localshield[ldap] to use the ldap_ad provider") from e
     server = ldap3.Server(uri, use_ssl=use_ssl, get_info=ldap3.NONE)

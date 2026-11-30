@@ -18,7 +18,7 @@ def _pid(chunk_id: str) -> str:
 class QdrantVectorStore(BaseVectorStoreAdapter):
     def __init__(self, url: str, collection: str, api_key: str | None = None) -> None:
         try:
-            from qdrant_client import AsyncQdrantClient  # type: ignore[import-not-found]
+            from qdrant_client import AsyncQdrantClient
         except ImportError as e:  # pragma: no cover
             raise RuntimeError("install localshield[qdrant] to use the Qdrant backend") from e
         self._client = AsyncQdrantClient(url=url, api_key=api_key)
@@ -28,7 +28,7 @@ class QdrantVectorStore(BaseVectorStoreAdapter):
     # -- filters --------------------------------------------------------------
     @staticmethod
     def _filter(acl: ACLFilter) -> Any:
-        from qdrant_client import models as m  # type: ignore[import-not-found]
+        from qdrant_client import models as m
 
         return m.Filter(
             must=[
@@ -55,7 +55,7 @@ class QdrantVectorStore(BaseVectorStoreAdapter):
         return EmbeddingFingerprint(**pts[0].payload) if pts else None
 
     async def ensure_collection(self, fingerprint: EmbeddingFingerprint) -> None:
-        from qdrant_client import models as m  # type: ignore[import-not-found]
+        from qdrant_client import models as m
 
         await self.verify_fingerprint(fingerprint)
         if not await self._client.collection_exists(self._col):
@@ -73,14 +73,14 @@ class QdrantVectorStore(BaseVectorStoreAdapter):
 
     # -- writes ---------------------------------------------------------------------
     async def upsert(self, chunks: list[ChunkRecord], vectors: list[list[float]]) -> None:
-        from qdrant_client import models as m  # type: ignore[import-not-found]
+        from qdrant_client import models as m
 
         points = [m.PointStruct(id=_pid(c.chunk_id), vector=v, payload=c.model_dump()) for c, v in zip(chunks, vectors, strict=True)]
         for i in range(0, len(points), 128):
             await self._client.upsert(self._col, points[i : i + 128])
 
     async def delete_doc(self, doc_id: str, keep_chunk_ids: set[str] | None = None) -> int:
-        from qdrant_client import models as m  # type: ignore[import-not-found]
+        from qdrant_client import models as m
 
         must = [m.FieldCondition(key="doc_id", match=m.MatchValue(value=doc_id))]
         must_not = [m.HasIdCondition(has_id=[_pid(c) for c in keep_chunk_ids])] if keep_chunk_ids else None
@@ -116,7 +116,7 @@ class QdrantVectorStore(BaseVectorStoreAdapter):
         return [r for r in out if matches_acl(r, acl)]
 
     async def doc_state(self, doc_id: str) -> tuple[str, str] | None:
-        from qdrant_client import models as m  # type: ignore[import-not-found]
+        from qdrant_client import models as m
 
         pts, _ = await self._client.scroll(
             self._col,
@@ -130,7 +130,7 @@ class QdrantVectorStore(BaseVectorStoreAdapter):
         return p.get("content_sha256", ""), p.get("acl_sha256", "")
 
     async def list_docs(self, tenant_id: str, source_name: str | None = None) -> dict[str, str]:
-        from qdrant_client import models as m  # type: ignore[import-not-found]
+        from qdrant_client import models as m
 
         must = [m.FieldCondition(key="tenant_id", match=m.MatchValue(value=tenant_id))]
         if source_name:

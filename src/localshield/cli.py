@@ -29,7 +29,7 @@ import typer
 
 from localshield.auth.apikey import generate_api_key
 from localshield.auth.dev import issue_dev_token
-from localshield.config.loader import AppSettings, ConfigError, load_config
+from localshield.config.loader import AppSettings, ConfigError, load_config, load_dotenv_file
 from localshield.config.schemas import DevLocalProviderConfig
 from localshield.databases.catalog import SchemaCatalog
 from localshield.databases.registry import DatabaseRegistry
@@ -43,6 +43,14 @@ db_app = typer.Typer(help="Non-invasive database connector commands", no_args_is
 api_key_app = typer.Typer(help="Service-to-service API key utilities", no_args_is_help=True)
 app.add_typer(db_app, name="db")
 app.add_typer(api_key_app, name="api-key")
+
+
+@app.callback()
+def _bootstrap(
+    env_file: Path = typer.Option(Path(".env"), "--env-file", help="Optional .env file to load"),
+) -> None:
+    """Load .env into process environment (without overriding already-exported vars)."""
+    load_dotenv_file(env_file)
 
 
 def _load(config_dir: Path, app_env: str | None = None) -> Any:
@@ -79,7 +87,7 @@ def cmd_init(
     if seed_demo_db:
         seed_script = Path("examples/sample_company_db/seed.py")
         if seed_script.is_file():
-            subprocess.run([sys.executable, str(seed_script)], check=True)
+            subprocess.run([sys.executable, str(seed_script)], check=True)  # noqa: S603
             typer.secho("Seeded demo company database.", fg=typer.colors.GREEN)
 
 
@@ -166,29 +174,32 @@ def cmd_ingest(
     cfg = _load(config_dir)
     models = ModelFactory(cfg.models)
     vs, _, svc = build_rag_stack(cfg, models)
+    vis: Any = visibility
     default_acl = DocACL(
         tenant_id=tenant_id,
-        visibility=visibility,  # type: ignore[arg-type]
+        visibility=vis,
         allowed_roles=[r.strip() for r in roles.split(",") if r.strip()],
         classification=classification,
         source_name=source.name,
     )
+    is_dir = source.is_dir()
+    file_bytes = b"" if is_dir else source.read_bytes()
 
     async def run() -> None:
         try:
-            if source.is_dir():
-                rep = await svc.ingest_directory(source, default_acl=default_acl, prune_missing=prune, force=force)
+            if is_dir:
+                sync_rep = await svc.ingest_directory(source, default_acl=default_acl, prune_missing=prune, force=force)
                 typer.secho(
-                    f"Ingest complete: ingested={rep.ingested}, unchanged={rep.unchanged}, "
-                    f"deleted={rep.deleted_docs}, errors={len(rep.errors)}",
-                    fg=typer.colors.GREEN if not rep.errors else typer.colors.YELLOW,
+                    f"Ingest complete: ingested={sync_rep.ingested}, unchanged={sync_rep.unchanged}, "
+                    f"deleted={sync_rep.deleted_docs}, errors={len(sync_rep.errors)}",
+                    fg=typer.colors.GREEN if not sync_rep.errors else typer.colors.YELLOW,
                 )
-                for e in rep.errors:
+                for e in sync_rep.errors:
                     typer.secho(f"  ERROR: {e}", fg=typer.colors.RED, err=True)
             else:
-                rep = await svc.ingest_bytes(source.read_bytes(), source.name, default_acl, force=force)
+                file_rep = await svc.ingest_bytes(file_bytes, source.name, default_acl, force=force)
                 typer.secho(
-                    f"{rep.doc_id}: status={rep.status}, chunks={rep.chunks_written}, ghosts_deleted={rep.ghost_chunks_deleted}",
+                    f"{file_rep.doc_id}: status={file_rep.status}, chunks={file_rep.chunks_written}, ghosts_deleted={file_rep.ghost_chunks_deleted}",
                     fg=typer.colors.GREEN,
                 )
         finally:
@@ -263,7 +274,7 @@ def cmd_redteam(
 ) -> None:
     """Run the automated LocalShield red-team security suite."""
     cmd = [sys.executable, "-m", "pytest", "tests/security", "-v", *(extra_args or [])]
-    proc = subprocess.run(cmd)
+    proc = subprocess.run(cmd)  # noqa: S603
     raise typer.Exit(code=proc.returncode)
 
 

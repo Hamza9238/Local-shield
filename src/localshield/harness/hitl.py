@@ -35,6 +35,7 @@ class HITLManager:
         rec = ApprovalRecord(
             thread_id=thread_id,
             request_id=request_id,
+            tenant_id=requester.tenant_id,
             requester_user_id=requester.user_id,
             approver_roles=approver_roles,
             allow_self_approval=allow_self,
@@ -57,6 +58,8 @@ class HITLManager:
         rec = await self.audit.get_approval(thread_id)
         if rec is None:
             raise LookupError(f"no pending approval found for thread '{thread_id}'")
+        if approver.tenant_id != rec.tenant_id:
+            raise ForbiddenError("cross-tenant approval is forbidden")
         if rec.status != "pending":
             raise ValueError(f"approval for thread '{thread_id}' is already '{rec.status}'")
         if rec.expires_at and dt.datetime.fromisoformat(rec.expires_at) < dt.datetime.now(dt.UTC):
@@ -72,7 +75,9 @@ class HITLManager:
             raise ForbiddenError("self-approval is not allowed for this action")
 
         status = "approved" if approved else "rejected"
-        await self.audit.decide_approval(thread_id, status, approver.user_id, note)
+        changed = await self.audit.decide_approval(thread_id, status, approver.user_id, note)
+        if not changed:
+            raise ValueError(f"approval for thread '{thread_id}' is no longer pending")
         rec.status = status
         rec.decided_by = approver.user_id
         rec.decision_note = note

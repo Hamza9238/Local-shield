@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import Any
 
 from localshield.rag.types import ACLFilter, ChunkRecord, EmbeddingFingerprint, ScoredChunk, matches_acl
@@ -22,7 +23,7 @@ def _where(acl: ACLFilter) -> dict[str, Any]:
 class ChromaVectorStore(BaseVectorStoreAdapter):
     def __init__(self, path: str, collection: str) -> None:
         try:
-            import chromadb  # type: ignore[import-not-found]
+            import chromadb
         except ImportError as e:  # pragma: no cover
             raise RuntimeError("install localshield[chroma] to use the Chroma backend") from e
         self._chroma = chromadb.PersistentClient(path=path)
@@ -125,10 +126,8 @@ class ChromaVectorStore(BaseVectorStoreAdapter):
 
     async def reset(self) -> None:
         def run() -> None:
-            try:
+            with contextlib.suppress(Exception):
                 self._chroma.delete_collection(self._name)
-            except Exception:  # noqa: BLE001
-                pass
             self._col = None
 
         await asyncio.to_thread(run)

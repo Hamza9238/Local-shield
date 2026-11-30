@@ -75,18 +75,7 @@ _BIND_NODES: tuple[type[exp.Expression], ...] = tuple(
 _SET_OP = getattr(exp, "SetOperation", exp.Union)
 
 DANGEROUS_FUNCTIONS = frozenset(
-    """
-    pg_read_file pg_read_binary_file pg_ls_dir pg_stat_file pg_sleep pg_terminate_backend pg_cancel_backend
-    pg_reload_conf pg_rotate_logfile pg_logdir_ls pg_advisory_lock pg_try_advisory_lock lo_import lo_export
-    lo_get lo_put dblink dblink_exec dblink_connect set_config current_setting query_to_xml
-    table_to_xml database_to_xml xp_cmdshell xp_dirtree xp_fileexist xp_regread xp_regwrite sp_executesql
-    sp_oacreate sp_oamethod sp_configure openrowset opendatasource openquery load_file sys_exec sys_eval
-    sleep benchmark get_lock release_lock load_extension readfile writefile edit fts3_tokenizer
-    utl_file utl_http utl_tcp utl_smtp utl_inaddr httpuritype getclobval extractvalue updatexml
-    read_csv read_csv_auto read_parquet read_json read_json_auto read_text read_blob glob
-    copy_to sniff_csv parquet_scan json_scan csv_scan http_get http_post url_decode_exec
-    system shell exec execute eval dbms_pipe dbms_lock dbms_scheduler
-    """.split()
+    ["pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file", "pg_sleep", "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf", "pg_rotate_logfile", "pg_logdir_ls", "pg_advisory_lock", "pg_try_advisory_lock", "lo_import", "lo_export", "lo_get", "lo_put", "dblink", "dblink_exec", "dblink_connect", "set_config", "current_setting", "query_to_xml", "table_to_xml", "database_to_xml", "xp_cmdshell", "xp_dirtree", "xp_fileexist", "xp_regread", "xp_regwrite", "sp_executesql", "sp_oacreate", "sp_oamethod", "sp_configure", "openrowset", "opendatasource", "openquery", "load_file", "sys_exec", "sys_eval", "sleep", "benchmark", "get_lock", "release_lock", "load_extension", "readfile", "writefile", "edit", "fts3_tokenizer", "utl_file", "utl_http", "utl_tcp", "utl_smtp", "utl_inaddr", "httpuritype", "getclobval", "extractvalue", "updatexml", "read_csv", "read_csv_auto", "read_parquet", "read_json", "read_json_auto", "read_text", "read_blob", "glob", "copy_to", "sniff_csv", "parquet_scan", "json_scan", "csv_scan", "http_get", "http_post", "url_decode_exec", "system", "shell", "exec", "execute", "eval", "dbms_pipe", "dbms_lock", "dbms_scheduler"]
 )
 DANGEROUS_PREFIXES = ("pg_", "xp_", "dbms_", "utl_", "sys_exec", "lo_import", "lo_export")
 DANGEROUS_QUALIFIERS = frozenset(
@@ -95,16 +84,16 @@ DANGEROUS_QUALIFIERS = frozenset(
 )
 
 
-def _fn_name(node: exp.Expression) -> str:
+def _fn_name(node: exp.Func) -> str:
     if isinstance(node, exp.Anonymous):
         return str(node.name).lower()
     try:
-        return node.sql_name().lower()
+        return str(node.sql_name()).lower()
     except Exception:  # noqa: BLE001
         return type(node).__name__.lower()
 
 
-def _parse_single(sql: str, dialect: str) -> exp.Expression:
+def _parse_single(sql: str, dialect: str) -> Any:
     if not sql or not sql.strip():
         raise SQLValidationError("empty_query", "The query is empty.")
     if len(sql) > MAX_SQL_CHARS:
@@ -120,13 +109,13 @@ def _parse_single(sql: str, dialect: str) -> exp.Expression:
     return stmts[0]
 
 
-def _unwrap_root(root: exp.Expression) -> exp.Expression:
+def _unwrap_root(root: Any) -> Any:
     while isinstance(root, (exp.Subquery, exp.Paren)):
         root = root.this
     return root
 
 
-def check_read_only(root: exp.Expression) -> exp.Expression:
+def check_read_only(root: Any) -> Any:
     """Structural allow/deny scan shared by the pre- and post-rewrite validation."""
     core = _unwrap_root(root)
     if not isinstance(core, (exp.Select, _SET_OP)):
@@ -158,7 +147,8 @@ def _default_schemas(db: DatabaseConfig) -> set[str]:
 
 def _resolve_table_key(t: exp.Table, policy: DBPolicy, db: DatabaseConfig) -> str:
     name = t.name.lower()
-    schema = (t.args.get("db").name.lower() if t.args.get("db") else "")
+    db_arg = t.args.get("db")
+    schema = db_arg.name.lower() if db_arg is not None else ""
     if t.args.get("catalog"):
         raise SQLValidationError("table_not_allowed", f"Cross-catalog reference to '{t.sql()}' is not allowed.")
     if schema:
@@ -182,15 +172,15 @@ def _all_table_names(policy: DBPolicy) -> set[str]:
     return set(policy.tables)
 
 
-def _pred_expr(pred: str, dialect: str) -> exp.Expression:
+def _pred_expr(pred: str, dialect: str) -> Any:
     return sqlglot.parse_one(pred, read=dialect)
 
 
-def _mask_expr(db: DatabaseConfig) -> exp.Expression:
+def _mask_expr(db: DatabaseConfig) -> Any:
     return exp.Null() if db.mask_strategy == "null" else exp.Literal.string(db.mask_literal)
 
 
-def _column_expr(col: str, tpol: TablePolicy, db: DatabaseConfig, dialect: str) -> exp.Expression | None:
+def _column_expr(col: str, tpol: TablePolicy, db: DatabaseConfig, dialect: str) -> Any:
     """Expression for one output column of the secure view (None => column omitted)."""
     statuses = {g.status(col) for g in tpol.grants}
     if statuses == {"blocked"}:
@@ -205,7 +195,7 @@ def _column_expr(col: str, tpol: TablePolicy, db: DatabaseConfig, dialect: str) 
         ((g, g.status(col)) for g in tpol.grants), key=lambda x: {"visible": 0, "masked": 1, "blocked": 2}[x[1]]
     )
     needs_text_cast = db.mask_strategy == "literal" and any(s == "masked" for _, s in ordered)
-    value_visible: exp.Expression = ident
+    value_visible: Any = ident
     if needs_text_cast:
         value_visible = exp.Cast(this=ident.copy(), to=exp.DataType.build("varchar"))
     ifs: list[exp.If] = []
@@ -223,11 +213,12 @@ def _column_expr(col: str, tpol: TablePolicy, db: DatabaseConfig, dialect: str) 
 
 def _build_view(
     t: exp.Table, key: str, tpol: TablePolicy, db: DatabaseConfig, catalog: DatabaseCatalog | None, dialect: str
-) -> tuple[exp.Expression, list[str]]:
+) -> tuple[Any, list[str]]:
     """Return ``(replacement_node, masked_column_names)`` for a table reference."""
     alias_node = t.args.get("alias")
     alias_name = alias_node.name if alias_node is not None and alias_node.name else t.name
-    base = exp.Table(this=exp.to_identifier(t.name), db=t.args.get("db").copy() if t.args.get("db") else None)
+    db_arg = t.args.get("db")
+    base = exp.Table(this=exp.to_identifier(t.name), db=db_arg.copy() if db_arg is not None else None)
     needs_view = (not tpol.unrestricted_rows) or tpol.has_column_rules
     if not needs_view:
         return t, []
@@ -240,7 +231,7 @@ def _build_view(
                 "schema_unavailable",
                 f"Column policy for '{key}' requires the schema catalog; run `shield db introspect` first.",
             )
-        exprs: list[exp.Expression] = []
+        exprs: list[Any] = []
         for c in cols:
             e = _column_expr(c, tpol, db, dialect)
             if e is None:
@@ -265,7 +256,7 @@ def _build_view(
     return sub, masked
 
 
-def _enforce_limit(core: exp.Expression, max_rows: int) -> int:
+def _enforce_limit(core: Any, max_rows: int) -> int:
     existing: int | None = None
     lim = core.args.get("limit")
     if isinstance(lim, exp.Limit):

@@ -10,7 +10,7 @@ from typing import Any
 from localshield.audit.repository import AuditRepository
 from localshield.audit.telemetry import TelemetryEmitter
 from localshield.auth.gateway import AuthGateway, build_providers
-from localshield.config.loader import AppSettings, ConfigManager
+from localshield.config.loader import AppSettings, ConfigManager, load_dotenv_file
 from localshield.config.schemas import AppConfig
 from localshield.databases.catalog import SchemaCatalog
 from localshield.databases.registry import DatabaseRegistry
@@ -20,9 +20,7 @@ from localshield.harness.hitl import HITLManager
 from localshield.harness.nodes import HarnessDeps
 from localshield.models.factory import ModelFactory
 from localshield.rag.factory import build_rag_stack
-from localshield.rag.ingestion import IngestionService
 from localshield.rag.reranker import Reranker
-from localshield.rag.retriever import HybridRetriever
 from localshield.rag.vectorstore import BaseVectorStoreAdapter
 from localshield.security.hooks import load_hooks
 from localshield.security.injection import InjectionGuard
@@ -48,8 +46,9 @@ class AppContainer:
         models: ModelFactory | None = None,
         audit: AuditRepository | None = None,
     ) -> None:
-        self.settings = settings or AppSettings()
         self.base_dir = Path(base_dir).resolve()
+        load_dotenv_file(self.base_dir / ".env")
+        self.settings = settings or AppSettings()
         if cfg is not None:
             self.cfg_manager: ConfigManager | None = None
             self.cfg = cfg

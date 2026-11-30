@@ -15,9 +15,9 @@ from localshield.databases.nosql_guard import bind_placeholders, strip_hidden
 
 def _plain(v: Any) -> Any:
     try:
-        from bson import ObjectId  # type: ignore[import-not-found]
+        from bson import ObjectId
     except ImportError:  # pragma: no cover
-        ObjectId = ()  # type: ignore[assignment,misc]  # noqa: N806
+        ObjectId = ()  # noqa: N806
     if isinstance(v, dict):
         return {k: _plain(x) for k, x in v.items()}
     if isinstance(v, list):
@@ -33,7 +33,7 @@ class MongoDBAdapter(BaseDatabaseAdapter):
     def __init__(self, cfg: DatabaseConfig, url: str) -> None:
         super().__init__(cfg, url)
         try:
-            import pymongo  # type: ignore[import-not-found]
+            import pymongo
         except ImportError as e:  # pragma: no cover
             raise RuntimeError("install localshield[mongodb] to use MongoDB") from e
         self._client = pymongo.MongoClient(

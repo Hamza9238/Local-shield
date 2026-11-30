@@ -69,6 +69,7 @@ CREATE INDEX IF NOT EXISTS idx_thread_expires ON thread_registry (expires_at);
 CREATE TABLE IF NOT EXISTS hitl_approvals (
     thread_id           TEXT PRIMARY KEY,
     request_id          TEXT NOT NULL,
+    tenant_id           TEXT NOT NULL DEFAULT 'default',
     requester_user_id   TEXT NOT NULL,
     approver_roles      JSONB NOT NULL,
     allow_self_approval BOOLEAN NOT NULL DEFAULT FALSE,

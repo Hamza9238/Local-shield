@@ -7,9 +7,9 @@ from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from tests.conftest import build_test_container, create_app, make_user, mint_token
 
 from localshield.harness.nodes import QueryProposal, RouteDecision
-from tests.conftest import build_test_container, create_app, make_user, mint_token
 
 
 @pytest.mark.integration

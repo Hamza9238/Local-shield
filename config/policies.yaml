@@ -29,6 +29,8 @@ pii:
     - PHONE_NUMBER
     - CREDIT_CARD
     - US_SSN
+    - NATIONAL_ID
+    - STREET_ADDRESS
     - IBAN_CODE
     - IP_ADDRESS
   custom_recognizers:

@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tests.conftest import CONFIG_DIR
 
 from localshield.config.loader import ConfigError, load_config
 from localshield.models.weights import validate_weights
-from tests.conftest import CONFIG_DIR
 
 
 def _copy_config(tmp_path: Path) -> Path:

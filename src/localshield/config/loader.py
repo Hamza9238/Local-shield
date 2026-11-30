@@ -58,6 +58,27 @@ class AppSettings(BaseSettings):
         return self.app_env.lower() in {"production", "prod"}
 
 
+def load_dotenv_file(path: str | Path = ".env") -> bool:
+    """Load key=value pairs from a ``.env`` file into ``os.environ`` (without overriding existing vars)."""
+    env_path = Path(path)
+    if not env_path.is_file():
+        return False
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        key, _, val = line.partition("=")
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if key:
+            os.environ.setdefault(key, val)
+    return True
+
+
 def resolve_secret(env_name: str, *, required: bool = True) -> str | None:
     """Resolve a secret from the environment. Hook point for Vault/KMS-backed env injection."""
     val = os.environ.get(env_name)

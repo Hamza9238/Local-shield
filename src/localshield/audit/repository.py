@@ -48,6 +48,7 @@ class ApprovalRecord:
     allow_self_approval: bool
     reason: str
     action_summary: dict[str, Any]
+    tenant_id: str = "default"
     status: str = "pending"  # pending | approved | rejected | expired
     decided_by: str | None = None
     decision_note: str | None = None
@@ -116,8 +117,9 @@ class AuditRepository:
 
             c.execute(text(
                 "CREATE TABLE IF NOT EXISTS hitl_approvals ("
-                "thread_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, requester_user_id TEXT NOT NULL, "
-                "approver_roles TEXT NOT NULL, allow_self_approval INTEGER NOT NULL DEFAULT 0, "
+                "thread_id TEXT PRIMARY KEY, request_id TEXT NOT NULL, tenant_id TEXT NOT NULL DEFAULT 'default', "
+                "requester_user_id TEXT NOT NULL, approver_roles TEXT NOT NULL, "
+                "allow_self_approval INTEGER NOT NULL DEFAULT 0, "
                 "reason TEXT NOT NULL, action_summary TEXT NOT NULL, status TEXT NOT NULL, "
                 "decided_by TEXT, decision_note TEXT, created_at TEXT NOT NULL, decided_at TEXT, expires_at TEXT)"
             ))
@@ -174,6 +176,7 @@ class AuditRepository:
     def _query_logs(
         self,
         *,
+        tenant_id: str | None = None,
         user_id: str | None = None,
         status: str | None = None,
         limit: int = 100,
@@ -181,6 +184,9 @@ class AuditRepository:
     ) -> list[dict[str, Any]]:
         clauses = ["1=1"]
         params: dict[str, Any] = {"limit": min(max(limit, 1), 500), "offset": max(offset, 0)}
+        if tenant_id:
+            clauses.append("tenant_id = :tenant_id")
+            params["tenant_id"] = tenant_id
         if user_id:
             clauses.append("user_id = :user_id")
             params["user_id"] = user_id
@@ -208,12 +214,15 @@ class AuditRepository:
     async def list_logs(
         self,
         *,
+        tenant_id: str | None = None,
         user_id: str | None = None,
         status: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        return await asyncio.to_thread(self._query_logs, user_id=user_id, status=status, limit=limit, offset=offset)
+        return await asyncio.to_thread(
+            self._query_logs, tenant_id=tenant_id, user_id=user_id, status=status, limit=limit, offset=offset
+        )
 
     # ------------------------------------------------------------ thread ownership
     def _touch_thread(self, thread_id: str, user_id: str, tenant_id: str, ttl_days: int) -> None:
@@ -257,18 +266,27 @@ class AuditRepository:
     # -------------------------------------------------------------- HITL approvals
     def _save_approval(self, rec: ApprovalRecord) -> None:
         with self._engine.begin() as c:
+            existing = c.execute(
+                text("SELECT request_id, status FROM hitl_approvals WHERE thread_id = :t"),
+                {"t": rec.thread_id},
+            ).first()
+            # Idempotent on LangGraph interrupt() node re-execution: never reset a decided
+            # or already-recorded approval for the same request_id back to pending.
+            if existing is not None and existing[0] == rec.request_id:
+                return
             c.execute(text("DELETE FROM hitl_approvals WHERE thread_id = :t"), {"t": rec.thread_id})
             c.execute(
                 text(
-                    "INSERT INTO hitl_approvals (thread_id, request_id, requester_user_id, approver_roles, "
+                    "INSERT INTO hitl_approvals (thread_id, request_id, tenant_id, requester_user_id, approver_roles, "
                     "allow_self_approval, reason, action_summary, status, decided_by, decision_note, created_at, "
-                    "decided_at, expires_at) VALUES (:thread_id, :request_id, :requester_user_id, :approver_roles, "
-                    ":allow_self_approval, :reason, :action_summary, :status, :decided_by, :decision_note, "
-                    ":created_at, :decided_at, :expires_at)"
+                    "decided_at, expires_at) VALUES (:thread_id, :request_id, :tenant_id, :requester_user_id, "
+                    ":approver_roles, :allow_self_approval, :reason, :action_summary, :status, :decided_by, "
+                    ":decision_note, :created_at, :decided_at, :expires_at)"
                 ),
                 {
                     "thread_id": rec.thread_id,
                     "request_id": rec.request_id,
+                    "tenant_id": rec.tenant_id,
                     "requester_user_id": rec.requester_user_id,
                     "approver_roles": json.dumps(rec.approver_roles),
                     "allow_self_approval": 1 if rec.allow_self_approval else 0,
@@ -286,16 +304,12 @@ class AuditRepository:
     async def save_approval(self, rec: ApprovalRecord) -> None:
         await asyncio.to_thread(self._save_approval, rec)
 
-    def _get_approval(self, thread_id: str) -> ApprovalRecord | None:
-        with self._engine.connect() as c:
-            row = c.execute(
-                text("SELECT * FROM hitl_approvals WHERE thread_id = :t"), {"t": thread_id}
-            ).mappings().first()
-        if not row:
-            return None
+    @staticmethod
+    def _row_to_approval(row: Any) -> ApprovalRecord:
         return ApprovalRecord(
             thread_id=row["thread_id"],
             request_id=row["request_id"],
+            tenant_id=row["tenant_id"],
             requester_user_id=row["requester_user_id"],
             approver_roles=json.loads(row["approver_roles"]),
             allow_self_approval=bool(row["allow_self_approval"]),
@@ -309,39 +323,46 @@ class AuditRepository:
             expires_at=row["expires_at"],
         )
 
+    def _get_approval(self, thread_id: str) -> ApprovalRecord | None:
+        with self._engine.connect() as c:
+            row = c.execute(
+                text("SELECT * FROM hitl_approvals WHERE thread_id = :t"), {"t": thread_id}
+            ).mappings().first()
+        return self._row_to_approval(row) if row else None
+
     async def get_approval(self, thread_id: str) -> ApprovalRecord | None:
         return await asyncio.to_thread(self._get_approval, thread_id)
 
-    def _list_approvals(self, status: str | None = None) -> list[ApprovalRecord]:
-        q = "SELECT * FROM hitl_approvals" + (" WHERE status = :s" if status else "") + " ORDER BY created_at DESC"
+    def _list_approvals(self, status: str | None = None, tenant_id: str | None = None) -> list[ApprovalRecord]:
+        clauses = ["1=1"]
+        params: dict[str, Any] = {}
+        if status:
+            clauses.append("status = :s")
+            params["s"] = status
+        if tenant_id:
+            clauses.append("tenant_id = :ten")
+            params["ten"] = tenant_id
+        q = f"SELECT * FROM hitl_approvals WHERE {' AND '.join(clauses)} ORDER BY created_at DESC"
         with self._engine.connect() as c:
-            rows = c.execute(text(q), {"s": status} if status else {}).mappings().all()
-        return [
-            ApprovalRecord(
-                thread_id=r["thread_id"], request_id=r["request_id"], requester_user_id=r["requester_user_id"],
-                approver_roles=json.loads(r["approver_roles"]), allow_self_approval=bool(r["allow_self_approval"]),
-                reason=r["reason"], action_summary=json.loads(r["action_summary"]), status=r["status"],
-                decided_by=r["decided_by"], decision_note=r["decision_note"], created_at=r["created_at"],
-                decided_at=r["decided_at"], expires_at=r["expires_at"],
-            )
-            for r in rows
-        ]
+            rows = c.execute(text(q), params).mappings().all()
+        return [self._row_to_approval(r) for r in rows]
 
-    async def list_approvals(self, status: str | None = None) -> list[ApprovalRecord]:
-        return await asyncio.to_thread(self._list_approvals, status)
+    async def list_approvals(self, status: str | None = None, tenant_id: str | None = None) -> list[ApprovalRecord]:
+        return await asyncio.to_thread(self._list_approvals, status, tenant_id)
 
-    def _decide_approval(self, thread_id: str, status: str, decided_by: str, note: str | None) -> None:
+    def _decide_approval(self, thread_id: str, status: str, decided_by: str, note: str | None) -> bool:
         with self._engine.begin() as c:
-            c.execute(
+            res = c.execute(
                 text(
                     "UPDATE hitl_approvals SET status = :s, decided_by = :by, decision_note = :n, decided_at = :at "
-                    "WHERE thread_id = :t"
+                    "WHERE thread_id = :t AND status = 'pending'"
                 ),
                 {"s": status, "by": decided_by, "n": note, "at": dt.datetime.now(dt.UTC).isoformat(), "t": thread_id},
             )
+            return (res.rowcount or 0) == 1
 
-    async def decide_approval(self, thread_id: str, status: str, decided_by: str, note: str | None = None) -> None:
-        await asyncio.to_thread(self._decide_approval, thread_id, status, decided_by, note)
+    async def decide_approval(self, thread_id: str, status: str, decided_by: str, note: str | None = None) -> bool:
+        return await asyncio.to_thread(self._decide_approval, thread_id, status, decided_by, note)
 
     async def close(self) -> None:
         self._engine.dispose()

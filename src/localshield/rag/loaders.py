@@ -86,7 +86,7 @@ def _docx(data: bytes) -> str:
 def _pdf(data: bytes, parser: str) -> str:
     if parser == "docling":
         try:
-            from docling.document_converter import DocumentConverter  # type: ignore[import-not-found]
+            from docling.document_converter import DocumentConverter
         except ImportError as e:
             raise LoaderError("pdf_parser=docling requires docling to be installed") from e
         import tempfile
@@ -96,7 +96,7 @@ def _pdf(data: bytes, parser: str) -> str:
             tmp.flush()
             return DocumentConverter().convert(tmp.name).document.export_to_markdown()
     try:
-        import fitz  # type: ignore[import-not-found]  # pymupdf
+        import fitz  # pymupdf
     except ImportError as e:
         raise LoaderError("PDF support requires `pip install localshield[docs]` (pymupdf)") from e
     try:

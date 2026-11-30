@@ -8,8 +8,7 @@ from collections import Counter
 
 _TOKEN = re.compile(r"[a-z0-9_]+")
 STOPWORDS = frozenset(
-    "a an and are as at be by for from has have how i in is it of on or that the this to was were what when "
-    "where which who whom why will with you your about can do does did me my we our they their there".split()
+    ["a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "how", "i", "in", "is", "it", "of", "on", "or", "that", "the", "this", "to", "was", "were", "what", "when", "where", "which", "who", "whom", "why", "will", "with", "you", "your", "about", "can", "do", "does", "did", "me", "my", "we", "our", "they", "their", "there"]
 )
 
 

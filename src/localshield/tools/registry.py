@@ -78,7 +78,8 @@ class ToolRegistry:
         eff = self.cfg.roles.resolve(list(user.roles))
         if not eff.tool_allowed(name):
             return False
-        gate = self.cfg.tools.builtin.get(name)  # type: ignore[arg-type]
+        gates: dict[str, ToolGate] = {str(k): v for k, v in self.cfg.tools.builtin.items()}
+        gate = gates.get(name)
         if gate is None:
             return True
         return gate.enabled and ("*" in gate.allowed_roles or bool(set(eff.roles) & set(gate.allowed_roles)))

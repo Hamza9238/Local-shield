@@ -174,27 +174,56 @@ class _Rule:
     pattern: re.Pattern[str]
     score: float
     validate: Any = None
+    group: int = 0
 
 
 _BUILTIN_RULES: list[_Rule] = [
     _Rule("EMAIL_ADDRESS", re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), 0.95),
     _Rule("US_SSN", re.compile(r"\b\d{3}[- ]\d{2}[- ]\d{4}\b"), 0.85, _ssn_ok),
+    # Undashed 9-digit SSN in explicit SSN context (e.g. "SSN: 123456789")
+    _Rule(
+        "US_SSN",
+        re.compile(r"(?i:\b(?:ssn|social\s+security(?:\s+(?:num|no|number|#))?)\s*[:#=-]?\s*)(\d{9})\b"),
+        0.85,
+        _ssn_ok,
+        group=1,
+    ),
+    # Pakistani CNIC / regional dashed national ID (XXXXX-XXXXXXX-X)
+    _Rule("NATIONAL_ID", re.compile(r"\b\d{5}-\d{7}-\d\b"), 0.95),
     _Rule("CREDIT_CARD", re.compile(r"\b(?:\d[ -]?){13,19}\b"), 0.9, _luhn_ok),
     _Rule("IBAN_CODE", re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\b"), 0.9, _iban_ok),
     _Rule("IP_ADDRESS", re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), 0.8, _ip_ok),
+    # International / E.164 / Pakistani (+92 3XX XXXXXXX, 03XX-XXXXXXX, 03XXXXXXXXX) / North American phone numbers
     _Rule(
         "PHONE_NUMBER",
-        re.compile(r"(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,4}\)[ .-]?|\d{2,4}[ .-])\d{3,4}[ .-]\d{3,4}(?!\w)"),
-        0.7,
+        re.compile(
+            r"(?<![\w.])(?:"
+            r"\+92[ .-]?\d{3}[ .-]?\d{7}"
+            r"|03\d{2}[ .-]?\d{7}"
+            r"|\+[1-9]\d{0,2}[ .-]?(?:\(\d{1,4}\)[ .-]?|\d{1,4}[ .-])\d{3,4}[ .-]?\d{3,4}"
+            r"|(?:\(\d{2,4}\)[ .-]?|\d{2,4}[ .-])\d{3,4}[ .-]\d{3,4}"
+            r")(?!\w)"
+        ),
+        0.75,
     ),
-    # Fallback PERSON heuristic: honorific + capitalised names, or "name is X Y". Install Presidio for NER.
+    # Street addresses (e.g. "742 Evergreen Terrace", "123 Main St")
+    _Rule(
+        "STREET_ADDRESS",
+        re.compile(
+            r"\b\d{1,5}\s+(?:[A-Za-z0-9.#]+\s+){1,4}"
+            r"(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Parkway|Pkwy|Terrace|Ter|Place|Pl|Circle|Cir)\.?(?=\s|,|;|$)",
+            re.I,
+        ),
+        0.75,
+    ),
+    # Fallback PERSON heuristic: honorifics or explicit name cues. Install Presidio for full NER.
     _Rule(
         "PERSON",
         re.compile(
-            r"\b(?:(?:Mr|Mrs|Ms|Miss|Dr|Prof)\.?\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?"
-            r"|(?:(?i:my name is|name is|employee|contact|manager|signed by)\s+)[A-Z][a-z]+\s+[A-Z][a-z]+)\b"
+            r"\b(?:(?:Mr|Mrs|Ms|Miss|Dr|Prof)\.?\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)"
+            r"|(?:(?i:my name is|name is|employee|contact|manager|signed by|dear|patient|candidate|applicant|customer|user|for|from)\s+)([A-Z][a-z]+\s+[A-Z][a-z]+))\b"
         ),
-        0.6,
+        0.65,
     ),
 ]
 
@@ -204,7 +233,7 @@ class Engine(Protocol):
 
 
 class RegexEngine:
-    """Zero-dependency detector for the standard entity set (with checksum validation)."""
+    """Zero-dependency detector for structured PII & fallback heuristics (install Presidio for full NER)."""
 
     def analyze(self, text: str, entities: list[str], language: str) -> list[Finding]:
         wanted = set(entities)
@@ -213,13 +242,19 @@ class RegexEngine:
             if rule.entity not in wanted:
                 continue
             for m in rule.pattern.finditer(text):
-                if rule.validate and not rule.validate(m.group(0)):
+                if rule.group:
+                    val = m.group(rule.group)
+                    start, end = m.start(rule.group), m.end(rule.group)
+                elif rule.entity == "PERSON":
+                    # Prefer captured name span over cue prefix
+                    grp = 1 if m.group(1) else 2
+                    val = m.group(grp)
+                    start, end = m.start(grp), m.end(grp)
+                else:
+                    val = m.group(0)
+                    start, end = m.start(), m.end()
+                if rule.validate and not rule.validate(val):
                     continue
-                start, end = m.start(), m.end()
-                if rule.entity == "PERSON":  # drop the cue words from the span
-                    cue = re.match(r"(?i:my name is|name is|employee|contact|manager|signed by)\s+", m.group(0))
-                    if cue:
-                        start += cue.end()
                 out.append(Finding(rule.entity, start, end, rule.score))
         return out
 
@@ -228,7 +263,7 @@ class PresidioEngine:
     """Thin wrapper over Microsoft Presidio's AnalyzerEngine (fully local, spaCy NER)."""
 
     def __init__(self, language: str) -> None:
-        from presidio_analyzer import AnalyzerEngine  # type: ignore[import-not-found]
+        from presidio_analyzer import AnalyzerEngine
 
         self._analyzer = AnalyzerEngine(supported_languages=[language])
 

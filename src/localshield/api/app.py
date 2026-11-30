@@ -78,7 +78,7 @@ def create_app(
         )
 
     def get_container(request: Request) -> AppContainer:
-        return request.app.state.container  # type: ignore[no-any-return]
+        return request.app.state.container
 
     async def get_current_user(
         request: Request,
@@ -188,14 +188,17 @@ def create_app(
         eff = c.cfg.roles.resolve(list(user.roles))
         if not (set(eff.roles) & set(c.cfg.rag.ingestion.admin_roles)):
             raise HTTPException(status_code=403, detail="Only admin/knowledge_admin may upload company documents.")
+        if tenant_id is not None and tenant_id != user.tenant_id:
+            raise HTTPException(status_code=403, detail="Cross-tenant document upload is forbidden.")
         if visibility not in ("company", "department"):
             raise HTTPException(status_code=400, detail="visibility must be 'company' or 'department'")
+        vis: Any = visibility
         roles_list = [r.strip() for r in allowed_roles.split(",") if r.strip()]
         data = await file.read()
         try:
             acl = DocACL(
-                tenant_id=tenant_id or user.tenant_id,
-                visibility=visibility,  # type: ignore[arg-type]
+                tenant_id=user.tenant_id,
+                visibility=vis,
                 allowed_roles=roles_list,
                 owner_id=None,
                 classification=classification,
@@ -221,7 +224,7 @@ def create_app(
         c: AppContainer = Depends(get_container),
     ) -> list[ApprovalView]:
         eff = c.cfg.roles.resolve(list(user.roles))
-        recs = await c.audit.list_approvals(status=status)
+        recs = await c.audit.list_approvals(status=status, tenant_id=user.tenant_id)
         visible = [
             ApprovalView(
                 thread_id=r.thread_id,
@@ -238,7 +241,7 @@ def create_app(
                 expires_at=r.expires_at,
             )
             for r in recs
-            if (set(eff.roles) & set(r.approver_roles)) or "admin" in eff.roles
+            if r.tenant_id == user.tenant_id and ((set(eff.roles) & set(r.approver_roles)) or "admin" in eff.roles)
         ]
         return visible
 
@@ -273,7 +276,9 @@ def create_app(
         eff = c.cfg.roles.resolve(list(user.roles))
         if "admin" not in eff.roles:
             raise HTTPException(status_code=403, detail="Admin role required to read audit logs.")
-        items = await c.audit.list_logs(user_id=user_id, status=status, limit=limit, offset=offset)
+        items = await c.audit.list_logs(
+            tenant_id=user.tenant_id, user_id=user_id, status=status, limit=limit, offset=offset
+        )
         return {"count": len(items), "items": items}
 
     return app

@@ -15,6 +15,7 @@ env/
 # Local runtime state & secrets (never commit .env!)
 .env
 .localshield/
+examples/sample_company_db/company.db
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

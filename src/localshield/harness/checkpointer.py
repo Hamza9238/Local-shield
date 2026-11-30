@@ -49,7 +49,7 @@ class CheckpointerManager:
             if not url:
                 raise RuntimeError("LOCALSHIELD_CHECKPOINT_POSTGRES_URL is required when backend=postgres")
             try:
-                from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver  # type: ignore[import-not-found]
+                from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
             except ImportError as e:
                 raise RuntimeError("install localshield[postgres] for AsyncPostgresSaver") from e
             saver = await self._stack.enter_async_context(AsyncPostgresSaver.from_conn_string(url))

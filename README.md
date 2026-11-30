@@ -7,7 +7,19 @@
 [![Air-Gapped by Default](https://img.shields.io/badge/deployment-air--gapped-0f766e.svg)](#5-step-by-step-company-setup-guide-a-z)
 [![Policy-as-Code](https://img.shields.io/badge/config-YAML%20%2B%20Pydantic%20v2-6366f1.svg)](#6-customization--how-to-make-changes)
 
-**LocalShield** is a self-hosted, open-source, air-gapped-by-default security harness that enables any organization to safely deploy **any open-source LLM** (Ollama, vLLM, SGLang, llama.cpp, LM Studio, LiteLLM Proxy), connect non-invasively to **existing company databases** (PostgreSQL, MySQL, MariaDB, MSSQL, Oracle, SQLite, Snowflake, DuckDB, MongoDB) and internal documents, enforce strict **RBAC/ABAC authentication and authorization**, protect **PII**, and apply **custom company rules**—all declaratively in `./config/*.yaml` without modifying core Python code.
+**LocalShield** is an open-source, self-hosted, air-gapped-by-default security harness and modular RAG gateway for deploying **open-source LLMs** (Ollama, vLLM, SGLang, llama.cpp, LM Studio, LiteLLM Proxy) over company databases and internal documents. Security controls—authentication/RBAC, non-invasive SQL/NoSQL AST row & column filtering, PII vaulting, prompt-injection defense, HITL approvals, and append-only audit logging—are enforced deterministically in Python code and configured declaratively via `./config/*.yaml`.
+
+> **Project Status & Scope:** LocalShield ships as an **HTTP API** (`/api/v1/chat`, `/api/v1/chat/stream`) and **CLI** (`shield`)—there is no bundled Web UI yet (it pairs with any frontend or reverse-proxied chat client). See the [Support & Verification Matrix](#support--verification-matrix) below for exactly which adapters are exercised in CI versus implemented for bring-your-own-service deployments.
+
+### Support & Verification Matrix
+
+| Layer | Tested End-to-End in CI | Implemented Adapter (Verify Against Your Live Service) |
+|---|---|---|
+| **Runtime & Harness** | FastAPI gateway, SSE stream, LangGraph `StateGraph`, HITL `interrupt()`/resume, tenant isolation, doom-loop halt, Typer CLI (`shield`), append-only SQLite audit triggers | `AsyncPostgresSaver` checkpoints, PostgreSQL audit triggers (`docker/init-internal-db.sql`), OTLP/Langfuse export |
+| **Databases** | SQLite adapter (live queries), `sqlglot` AST rewriting across PostgreSQL/MySQL/MSSQL/Oracle/SQLite/DuckDB dialects, MongoDB NoSQL query guard | Live PostgreSQL (incl. native RLS `set_config`), MySQL/MariaDB, MSSQL, Oracle, Snowflake, DuckDB, MongoDB drivers |
+| **Vector Stores** | `MemoryVectorStore` (ACL pre-filter, hybrid Dense+BM25 RRF, fingerprint lock, ingestion & ghost-chunk cleanup) | Qdrant (`store_qdrant.py`), PostgreSQL `pgvector` (`store_pgvector.py`), ChromaDB (`store_chroma.py`) |
+| **Auth** | `dev_local` JWT, hashed `api_key`, role inheritance & quotas, cross-tenant denial | Live OIDC/JWKS (`oidc_jwt`), LDAP/AD (`ldap_ad`) |
+| **Security Engines** | Built-in regex/checksum PII shield + reversible vault, de-obfuscated heuristic injection guard, polarity-aware lexical grounding, policy hooks | Microsoft Presidio + spaCy NER (`localshield[presidio]`), ONNX Prompt-Guard classifier (`localshield[onnx]`), live LLM `fast_grader` grounding, MCP servers (`localshield[mcp]`) |
 
 ---
 
@@ -468,7 +480,7 @@ localshield/
 │   ├── security/              # Presidio/regex PII shield + ephemeral vault, injection guard, policy engine, rate limiter
 │   ├── rag/                   # Qdrant, pgvector, Chroma, memory stores; hybrid BM25+RRF; reranker; ACL ingestion
 │   ├── tools/                 # ToolRegistry, BaseTool, MCP adapter with strict Pydantic I/O
-│   ├── harness/               # LangGraph StateGraph, nodes, DB subgraph, doom-loop detector, checkpointer, HITL manager
+│   ├── harness/               # LangGraph StateGraph, nodes, db_subgraph, grounding, doom-loop, checkpointer, HITL manager
 │   ├── audit/                 # Append-only audit repository + OTLP/Langfuse telemetry emitter
 │   ├── api/                   # FastAPI app, AppContainer, SSE streaming, upload & approval routes
 │   └── cli.py                 # Typer CLI (`shield`)
@@ -476,10 +488,11 @@ localshield/
 │   ├── sample_company_db/     # Demo SQLite + PostgreSQL seed scripts (HR, Engineering, Sales, Restricted tables)
 │   └── sample_docs/           # Sample Engineering, HR, and Executive documents with ACL manifest.yaml
 ├── tests/
-│   ├── unit/                  # Config validation, sqlglot AST rewriting, PII vault, policy engine tests
-│   ├── security/              # Automated red-team suite (RBAC, SQLi, prompt injection, PII exfil, audit immutability)
+│   ├── unit/                  # Config validation, CLI workflow, sqlglot AST rewriting, PII vault, grounding, policy tests
+│   ├── security/              # Automated red-team suite (RBAC, cross-tenant, HITL, SQLi, injection, PII exfil, audit)
 │   └── integration/           # End-to-end LangGraph, HITL interrupt/resume, and FastAPI tests
-├── .github/workflows/         # CI pipeline: ruff, mypy, config validation, unit/integration/red-team tests, Docker check
+├── .github/workflows/         # CI pipeline: pinned ruff & mypy, config validation, unit/integration/red-team tests, Docker check
 ├── .env.example
+├── LICENSE                    # Apache-2.0
 └── pyproject.toml
 ```

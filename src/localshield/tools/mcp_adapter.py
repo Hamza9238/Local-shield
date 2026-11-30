@@ -58,8 +58,8 @@ class MCPToolAdapter(BaseTool):
 
     async def execute(self, args: BaseModel, user: UserContext) -> BaseModel | dict[str, Any]:
         try:
-            from mcp import ClientSession, StdioServerParameters  # type: ignore[import-not-found]
-            from mcp.client.stdio import stdio_client  # type: ignore[import-not-found]
+            from mcp import ClientSession, StdioServerParameters
+            from mcp.client.stdio import stdio_client
         except ImportError as e:
             raise ToolError("MCP tools require `pip install localshield[mcp]`") from e
 
@@ -81,7 +81,7 @@ class MCPToolAdapter(BaseTool):
                 res = await session.call_tool(self.tool.name, arguments=payload)
         else:
             try:
-                from mcp.client.sse import sse_client  # type: ignore[import-not-found]
+                from mcp.client.sse import sse_client
             except ImportError as e:
                 raise ToolError("SSE MCP transport unavailable in installed mcp package") from e
             async with sse_client(self.server.url or "") as (read, write), ClientSession(read, write) as session:

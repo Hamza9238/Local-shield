@@ -5,14 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from tests.conftest import make_user
 
-from localshield.config.schemas import DatabaseConfig, RoleAccess, RolesConfig
+from localshield.config.schemas import DatabaseConfig, RoleAccess
 from localshield.databases.catalog import ColumnInfo, DatabaseCatalog, TableInfo
 from localshield.databases.nosql_guard import validate_nosql
 from localshield.databases.policy import resolve_db_policy
 from localshield.databases.sql_guard import SQLValidationError, validate_and_rewrite
 from localshield.databases.sqlalchemy_adapter import SQLAlchemyAdapter
-from tests.conftest import make_user
 
 
 def _catalog_for_demo() -> DatabaseCatalog:

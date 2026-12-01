@@ -41,7 +41,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_status         ON audit_logs (status, times
 CREATE OR REPLACE FUNCTION prevent_audit_mutation()
 RETURNS TRIGGER AS $$
 BEGIN
-    RAISE EXCEPTION 'audit_logs is immutable and append-only (% is forbidden)', TG_OP;
+    RAISE EXCEPTION USING MESSAGE = 'audit_logs is immutable and append-only (' || TG_OP || ' is forbidden)';
 END;
 $$ LANGUAGE plpgsql;
 

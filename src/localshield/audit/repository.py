@@ -32,11 +32,20 @@ def _as_json(value: Any) -> Any:
 
 
 def _as_iso(value: Any) -> str | None:
+    """Canonical UTC ISO-8601 string (consistent across SQLite TEXT and PostgreSQL TIMESTAMPTZ)."""
     if value is None:
         return None
     if isinstance(value, dt.datetime):
-        return value.isoformat()
-    return str(value)
+        d = value if value.tzinfo is not None else value.replace(tzinfo=dt.UTC)
+        return d.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    s = str(value)
+    try:
+        parsed = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.UTC)
+        return parsed.astimezone(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
+        return s
 
 
 @dataclass
@@ -89,7 +98,7 @@ def compute_entry_hash(prev_hash: str, rec: AuditRecord) -> str:
     canonical = json.dumps(
         {
             "prev_hash": prev_hash,
-            "timestamp": rec.timestamp,
+            "timestamp": _as_iso(rec.timestamp) or "",
             "request_id": rec.request_id,
             "tenant_id": rec.tenant_id,
             "thread_id": rec.thread_id,
@@ -179,12 +188,12 @@ class AuditRepository:
                     ))
                     c.execute(text("CREATE INDEX IF NOT EXISTS idx_audit_tenant_user_ts ON audit_logs (tenant_id, user_id, timestamp DESC)"))
                     c.execute(text("CREATE INDEX IF NOT EXISTS idx_audit_req ON audit_logs (request_id)"))
-                    c.execute(text(
+                    c.exec_driver_sql(
                         "CREATE OR REPLACE FUNCTION prevent_audit_mutation() RETURNS TRIGGER AS $$ "
-                        "BEGIN RAISE EXCEPTION 'audit_logs is immutable and append-only (% is forbidden)', TG_OP; END; "
+                        "BEGIN RAISE EXCEPTION USING MESSAGE = 'audit_logs is immutable and append-only (' || TG_OP || ' is forbidden)'; END; "
                         "$$ LANGUAGE plpgsql"
-                    ))
-                    c.execute(text(
+                    )
+                    c.exec_driver_sql(
                         "DO $$ BEGIN "
                         "IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_audit_no_update') THEN "
                         "CREATE TRIGGER trg_audit_no_update BEFORE UPDATE ON audit_logs FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation(); "
@@ -192,7 +201,7 @@ class AuditRepository:
                         "IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_audit_no_delete') THEN "
                         "CREATE TRIGGER trg_audit_no_delete BEFORE DELETE ON audit_logs FOR EACH ROW EXECUTE FUNCTION prevent_audit_mutation(); "
                         "END IF; END $$"
-                    ))
+                    )
                     c.execute(text(
                         "CREATE TABLE IF NOT EXISTS thread_registry ("
                         "thread_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, tenant_id TEXT NOT NULL DEFAULT 'default', "
@@ -213,12 +222,15 @@ class AuditRepository:
 
     # ------------------------------------------------------------------ audit
     def _insert_audit(self, rec: AuditRecord) -> None:
+        j_roles = ":roles" if self._is_sqlite else "CAST(:roles AS jsonb)"
+        j_docs = ":retrieved_doc_ids" if self._is_sqlite else "CAST(:retrieved_doc_ids AS jsonb)"
+        j_viol = ":policy_violations" if self._is_sqlite else "CAST(:policy_violations AS jsonb)"
         sql = text(
             "INSERT INTO audit_logs (timestamp, request_id, tenant_id, thread_id, user_id, roles, model_id, "
             "model_sha256, sanitized_query_hash, route, retrieved_doc_ids, validated_sql, policy_violations, "
             "latency_ms, tokens_used, status, reasoning_excerpt, prev_hash, entry_hash) VALUES (:timestamp, "
-            ":request_id, :tenant_id, :thread_id, :user_id, :roles, :model_id, :model_sha256, :sanitized_query_hash, "
-            ":route, :retrieved_doc_ids, :validated_sql, :policy_violations, :latency_ms, :tokens_used, :status, "
+            f":request_id, :tenant_id, :thread_id, :user_id, {j_roles}, :model_id, :model_sha256, :sanitized_query_hash, "
+            f":route, {j_docs}, :validated_sql, {j_viol}, :latency_ms, :tokens_used, :status, "
             ":reasoning_excerpt, :prev_hash, :entry_hash)"
         )
         with self._engine.begin() as c:
@@ -407,12 +419,14 @@ class AuditRepository:
                 return
             c.execute(text("DELETE FROM hitl_approvals WHERE thread_id = :t"), {"t": rec.thread_id})
             allow_self: int | bool = int(rec.allow_self_approval) if self._is_sqlite else bool(rec.allow_self_approval)
+            j_approvers = ":approver_roles" if self._is_sqlite else "CAST(:approver_roles AS jsonb)"
+            j_summary = ":action_summary" if self._is_sqlite else "CAST(:action_summary AS jsonb)"
             c.execute(
                 text(
                     "INSERT INTO hitl_approvals (thread_id, request_id, tenant_id, requester_user_id, approver_roles, "
                     "allow_self_approval, reason, action_summary, status, decided_by, decision_note, created_at, "
                     "decided_at, expires_at) VALUES (:thread_id, :request_id, :tenant_id, :requester_user_id, "
-                    ":approver_roles, :allow_self_approval, :reason, :action_summary, :status, :decided_by, "
+                    f"{j_approvers}, :allow_self_approval, :reason, {j_summary}, :status, :decided_by, "
                     ":decision_note, :created_at, :decided_at, :expires_at)"
                 ),
                 {

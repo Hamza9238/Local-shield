@@ -62,11 +62,15 @@ def test_pii_fallback_catches_cnic_pk_phone_undashed_ssn_address_and_names(app_c
     shield = PIIShield.from_config(app_config.policies.pii)
     sample = (
         "Dear John Smith, SSN: 123456789, CNIC 35202-1234567-1, "
-        "call +92 300 1234567 or 0321-7654321 at 742 Evergreen Terrace."
+        "call +92 300 1234567 or 0321-7654321 at 742 Evergreen Terrace. "
+        "Obfuscated SSN 123\u200b-45-6789 and fullwidth email \uff41\uff4c\uff49\uff43\uff45\uff20\uff43\uff4f\uff52\uff50\uff0e\uff4c\uff4f\uff43\uff41\uff4c."
     )
     vault = shield.new_vault("req-intl", can_unmask=False)
     san = shield.sanitize(sample, where="user_input", vault=vault)
-    for secret in ("John Smith", "123456789", "35202-1234567-1", "+92 300 1234567", "0321-7654321", "742 Evergreen Terrace"):
+    for secret in (
+        "John Smith", "123456789", "35202-1234567-1", "+92 300 1234567", "0321-7654321",
+        "742 Evergreen Terrace", "123\u200b-45-6789", "\uff41\uff4c\uff49\uff43\uff45\uff20\uff43\uff4f\uff52\uff50\uff0e\uff4c\uff4f\uff43\uff41\uff4c",
+    ):
         assert secret not in san, f"expected '{secret}' to be masked in: {san}"
 
 
@@ -128,13 +132,19 @@ def test_policy_engine_topics_regex_disclaimers_and_hitl(app_config) -> None:
 
 def test_rate_limiter_sliding_window() -> None:
     now = [100.0]
-    rl = RateLimiter(window_seconds=60.0, clock=lambda: now[0])
-    assert rl.check("u1", 2)[0] is True
-    assert rl.check("u1", 2)[0] is True
-    ok, retry = rl.check("u1", 2)
+    rl = RateLimiter(window_seconds=60.0, clock=lambda: now[0], max_keys=3)
+    assert rl.check("t1:u1", 2)[0] is True
+    assert rl.check("t1:u1", 2)[0] is True
+    ok, retry = rl.check("t1:u1", 2)
     assert ok is False and retry > 0
+    # Different tenant with same user_id has an independent quota
+    assert rl.check("t2:u1", 2)[0] is True
     now[0] += 61.0
-    assert rl.check("u1", 2)[0] is True
+    assert rl.check("t1:u1", 2)[0] is True
+    # Bounded key eviction works
+    for i in range(10):
+        rl.check(f"t:{i}", 5)
+    assert len(rl._hits) <= 4
 
 
 def test_model_capability_helpers() -> None:

@@ -158,19 +158,20 @@ class HarnessRuntime:
         started = time.monotonic()
         request_id = uuid.uuid4().hex
         sid = session_id or uuid.uuid4().hex[:12]
-        thread_id = canonical_thread_id(user.user_id, sid)
-        verify_thread_owner(thread_id, user.user_id)
+        thread_id = canonical_thread_id(user.user_id, sid, tenant_id=user.tenant_id)
+        verify_thread_owner(thread_id, user.user_id, tenant_id=user.tenant_id)
         await self.deps.audit.register_or_verify_thread(
             thread_id, user.user_id, user.tenant_id, ttl_days=self.deps.cfg.policies.audit.thread_ttl_days
         )
         eff = self.deps.cfg.roles.resolve(list(user.roles))
 
+        # Keep raw user query strictly in ephemeral memory (NEVER in LangGraph configurable/checkpoint metadata)
+        self.deps.vaults.put_raw_query(request_id, query)
         config: RunnableConfig = {
             "configurable": {
                 "thread_id": thread_id,
                 "user_context": user,
                 "request_id": request_id,
-                "raw_query": query,
             },
             "recursion_limit": max(12, eff.max_agent_steps * 3),
         }
@@ -181,13 +182,12 @@ class HarnessRuntime:
             )
             return self._finalize_response(result, user=user, request_id=request_id, thread_id=thread_id, started=started)
         finally:
-            # Always destroy vault unless paused on HITL (in which case TTL bounds it)
-            if not self._is_pending_hitl(thread_id):
+            if not await self._is_pending_hitl(thread_id):
                 self.deps.vaults.destroy(request_id)
 
-    def _is_pending_hitl(self, thread_id: str) -> bool:
+    async def _is_pending_hitl(self, thread_id: str) -> bool:
         try:
-            rec = self.deps.audit._get_approval(thread_id)
+            rec = await self.deps.audit.get_approval(thread_id)
             return rec is not None and rec.status == "pending"
         except Exception:  # noqa: BLE001
             return False
@@ -203,18 +203,18 @@ class HarnessRuntime:
         started = time.monotonic()
         request_id = uuid.uuid4().hex
         sid = session_id or uuid.uuid4().hex[:12]
-        thread_id = canonical_thread_id(user.user_id, sid)
-        verify_thread_owner(thread_id, user.user_id)
+        thread_id = canonical_thread_id(user.user_id, sid, tenant_id=user.tenant_id)
+        verify_thread_owner(thread_id, user.user_id, tenant_id=user.tenant_id)
         await self.deps.audit.register_or_verify_thread(
             thread_id, user.user_id, user.tenant_id, ttl_days=self.deps.cfg.policies.audit.thread_ttl_days
         )
         eff = self.deps.cfg.roles.resolve(list(user.roles))
+        self.deps.vaults.put_raw_query(request_id, query)
         config: RunnableConfig = {
             "configurable": {
                 "thread_id": thread_id,
                 "user_context": user,
                 "request_id": request_id,
-                "raw_query": query,
             },
             "recursion_limit": max(12, eff.max_agent_steps * 3),
         }
@@ -251,7 +251,7 @@ class HarnessRuntime:
                 },
             }
         finally:
-            if not self._is_pending_hitl(thread_id):
+            if not await self._is_pending_hitl(thread_id):
                 self.deps.vaults.destroy(request_id)
 
     async def resume_approval(
@@ -262,13 +262,11 @@ class HarnessRuntime:
         approved: bool,
         note: str | None = None,
     ) -> HarnessResponse:
-        """Authorize approver, record decision, and resume the interrupted LangGraph thread."""
+        """Authorize approver, verify HMAC-signed requester identity, and resume the paused thread."""
         started = time.monotonic()
-        rec = await self.deps.hitl.authorize_decision(thread_id, approver, approved=approved, note=note)
-        # Reconstruct the original requester's verified UserContext (saved server-side at interrupt time)
-        # so execution binds requester row filters and PII unmasking rules, never escalating to approver's scope.
-        req_ctx_data = rec.action_summary.get("_requester_context")
-        exec_user = UserContext.model_validate(req_ctx_data) if isinstance(req_ctx_data, dict) else approver
+        rec, exec_user = await self.deps.hitl.authorize_decision(
+            thread_id, approver, approved=approved, note=note
+        )
         config: RunnableConfig = {
             "configurable": {
                 "thread_id": thread_id,

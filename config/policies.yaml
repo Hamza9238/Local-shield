@@ -12,7 +12,7 @@ injection:
   # onnx_model_path: models/prompt-guard/model.onnx
   # onnx_tokenizer_path: models/prompt-guard/tokenizer.json
   threshold: 0.8
-  action: block                  # block | warn | hitl
+  action: warn                   # warn (log & audit; ACLs remain hard boundary) | block | hitl
   scan_retrieved_chunks: true    # defend against indirect injection inside documents
   max_input_chars: 8000
 

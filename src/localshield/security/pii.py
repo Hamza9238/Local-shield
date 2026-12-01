@@ -18,12 +18,31 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from localshield.config.schemas import PIIConfig
 
 log = logging.getLogger("localshield.pii")
+
+_PII_ZERO_WIDTH = frozenset("\u200b\u200c\u200d\u2060\ufeff\u00ad\u034f")
+
+
+def _normalize_with_map(text: str) -> tuple[str, list[int], list[int]]:
+    """NFKC-normalize and strip zero-width chars while preserving exact index mapping into ``text``."""
+    chars: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    for idx, ch in enumerate(text):
+        if ch in _PII_ZERO_WIDTH:
+            continue
+        norm = unicodedata.normalize("NFKC", ch)
+        for c in norm:
+            chars.append(c)
+            starts.append(idx)
+            ends.append(idx + 1)
+    return "".join(chars), starts, ends
 
 
 @dataclass(frozen=True)
@@ -87,10 +106,11 @@ class PIIVault:
 
 
 class VaultRegistry:
-    """Process-local registry of live vaults. Entries are destroyed after each request."""
+    """Process-local registry of live vaults and ephemeral raw queries. Never persisted."""
 
     def __init__(self) -> None:
         self._vaults: dict[str, PIIVault] = {}
+        self._raw_queries: dict[str, tuple[str, float]] = {}
         self._lock = threading.Lock()
 
     def put(self, vault: PIIVault) -> None:
@@ -108,17 +128,37 @@ class VaultRegistry:
                 return None
             return v
 
+    def put_raw_query(self, request_id: str, raw_query: str, ttl_seconds: int = 300) -> None:
+        """Store raw user query ONLY in process memory so it NEVER reaches LangGraph checkpoints."""
+        with self._lock:
+            self._purge_locked()
+            self._raw_queries[request_id] = (raw_query, time.monotonic() + ttl_seconds)
+
+    def pop_raw_query(self, request_id: str | None) -> str:
+        """Consume and immediately erase the raw query from memory."""
+        if not request_id:
+            return ""
+        with self._lock:
+            item = self._raw_queries.pop(request_id, None)
+            if item is None or time.monotonic() > item[1]:
+                return ""
+            return item[0]
+
     def destroy(self, request_id: str | None) -> None:
         if request_id:
             with self._lock:
+                self._raw_queries.pop(request_id, None)
                 v = self._vaults.pop(request_id, None)
                 if v:
                     v._rev.clear()
                     v._fwd.clear()
 
     def _purge_locked(self) -> None:
+        now = time.monotonic()
         for rid in [r for r, v in self._vaults.items() if v.expired]:
             self._vaults.pop(rid, None)
+        for rid in [r for r, (_, exp) in self._raw_queries.items() if now > exp]:
+            self._raw_queries.pop(rid, None)
 
     def __len__(self) -> int:
         return len(self._vaults)
@@ -206,22 +246,25 @@ _BUILTIN_RULES: list[_Rule] = [
         ),
         0.75,
     ),
-    # Street addresses (e.g. "742 Evergreen Terrace", "123 Main St")
+    # Street addresses (e.g. "742 Evergreen Terrace", "123 N. Main St, Apt 4B", "450 Market Ave.")
     _Rule(
         "STREET_ADDRESS",
         re.compile(
-            r"\b\d{1,5}\s+(?:[A-Za-z0-9.#]+\s+){1,4}"
-            r"(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Parkway|Pkwy|Terrace|Ter|Place|Pl|Circle|Cir)\.?(?=\s|,|;|$)",
+            r"\b\d{1,6}\s+(?:[A-Za-z0-9.#-]+\s+){1,5}"
+            r"(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Court|Ct|Way|Parkway|Pkwy|Terrace|Ter|Place|Pl|Circle|Cir|Highway|Hwy|Trail|Trl)\.?"
+            r"(?:(?:,\s*|\s+)(?:Apt|Suite|Ste|Unit|Floor|Fl|#)\s*[A-Za-z0-9-]+)?"
+            r"(?=\s|,|;|\.|$)",
             re.I,
         ),
         0.75,
     ),
-    # Fallback PERSON heuristic: honorifics or explicit name cues. Install Presidio for full NER.
+    # Fallback PERSON heuristic: honorifics or explicit name cues (full 2-3 part names). Install Presidio for open-text NER.
     _Rule(
         "PERSON",
         re.compile(
-            r"\b(?:(?:Mr|Mrs|Ms|Miss|Dr|Prof)\.?\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)"
-            r"|(?:(?i:my name is|name is|employee|contact|manager|signed by|dear|patient|candidate|applicant|customer|user|for|from)\s+)([A-Z][a-z]+\s+[A-Z][a-z]+))\b"
+            r"\b(?:(?:Mr|Mrs|Ms|Miss|Dr|Prof)\.?\s+([A-Z][a-z]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z]+){0,2})"
+            r"|(?:(?i:my name is|name is|employee|contact|manager|signed by|dear|hello|hi|patient|candidate|applicant|customer|user|author|owner|for|from|send|email|call|ask)\s+)"
+            r"([A-Z][a-z]+(?:\s+[A-Z]\.?)?\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?))\b"
         ),
         0.65,
     ),
@@ -322,17 +365,24 @@ class PIIShield:
         return out
 
     def detect(self, text: str) -> list[Finding]:
-        """Detect PII regardless of ``apply_to`` (used by the leak check)."""
+        """Detect PII on NFKC + zero-width-stripped text and map spans back to original offsets."""
         if not self.cfg.enabled or not text:
             return []
-        found = [
+        clean, starts, ends = _normalize_with_map(text)
+        if not clean:
+            return []
+        raw_found = [
             f
-            for f in self.engine.analyze(text, self.cfg.entities, self.cfg.language)
+            for f in self.engine.analyze(clean, self.cfg.entities, self.cfg.language)
             if f.score >= self.cfg.score_threshold
         ]
         for name, pat, score in self._custom:
-            found += [Finding(name, m.start(), m.end(), score) for m in pat.finditer(text)]
-        return _resolve_overlaps(found)
+            raw_found += [Finding(name, m.start(), m.end(), score) for m in pat.finditer(clean)]
+        mapped: list[Finding] = []
+        for f in raw_found:
+            if 0 <= f.start < f.end <= len(clean):
+                mapped.append(Finding(f.entity, starts[f.start], ends[f.end - 1], f.score))
+        return _resolve_overlaps(mapped)
 
     # -- sanitisation -------------------------------------------------------- #
     def applies(self, where: str) -> bool:

@@ -18,20 +18,22 @@ log = logging.getLogger("localshield.checkpointer")
 _SESSION_OK = re.compile(r"^[A-Za-z0-9._\-]{1,128}$")
 
 
-def canonical_thread_id(user_id: str, session_id: str) -> str:
-    """Bind every LangGraph thread strictly to its owning user."""
+def canonical_thread_id(user_id: str, session_id: str, tenant_id: str = "default") -> str:
+    """Bind every LangGraph thread strictly to its owning tenant and user."""
     if not _SESSION_OK.match(session_id):
         raise ValueError("session_id must be 1-128 chars of [A-Za-z0-9._-]")
+    safe_tenant = re.sub(r"[^A-Za-z0-9._\-]", "_", tenant_id)
     safe_user = re.sub(r"[^A-Za-z0-9._\-@]", "_", user_id)
-    return f"user:{safe_user}:thread:{session_id}"
+    return f"tenant:{safe_tenant}:user:{safe_user}:thread:{session_id}"
 
 
-def verify_thread_owner(thread_id: str, user_id: str) -> None:
+def verify_thread_owner(thread_id: str, user_id: str, tenant_id: str = "default") -> None:
     """Fast prefix check before any checkpoint lookup."""
+    safe_tenant = re.sub(r"[^A-Za-z0-9._\-]", "_", tenant_id)
     safe_user = re.sub(r"[^A-Za-z0-9._\-@]", "_", user_id)
-    expected = f"user:{safe_user}:thread:"
+    expected = f"tenant:{safe_tenant}:user:{safe_user}:thread:"
     if not thread_id.startswith(expected):
-        raise PermissionError("access denied: thread does not belong to this user")
+        raise PermissionError("access denied: thread does not belong to this tenant/user")
 
 
 class CheckpointerManager:

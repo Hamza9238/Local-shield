@@ -1,19 +1,21 @@
 """FastAPI HTTP gateway for LocalShield.
 
 Endpoints:
+- GET  /api/v1/health              : minimal public liveness probe (status only; no internal topology)
+- GET  /api/v1/admin/health        : detailed readiness & dependency probe (admin only)
 - POST /api/v1/chat                : synchronous chat through the LangGraph security harness
-- POST /api/v1/chat/stream         : Server-Sent Events (SSE) streaming chat
-- POST /api/v1/documents/private   : user private knowledge upload (strictly owner_id-scoped)
-- POST /api/v1/documents/company   : admin/knowledge_admin company document upload
-- GET  /api/v1/approvals           : list HITL approvals (manager/admin)
+- POST /api/v1/chat/stream         : Server-Sent Events (SSE) streaming chat with structured error frames
+- POST /api/v1/documents/private   : user private knowledge upload (stream-bounded, owner_id-scoped)
+- POST /api/v1/documents/company   : admin/knowledge_admin company document upload (tenant-scoped)
+- GET  /api/v1/approvals           : list HITL approvals (tenant-scoped, manager/admin)
 - POST /api/v1/approvals/{thread_id}: approve or reject a paused HITL thread
-- GET  /api/v1/admin/audit         : query append-only audit logs (admin only)
-- GET  /api/v1/health              : readiness & dependency probe
+- GET  /api/v1/admin/audit         : query append-only audit logs (tenant-scoped, admin only)
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -36,6 +38,27 @@ from localshield.auth.base import AuthError, ForbiddenError, UserContext
 from localshield.config.loader import AppSettings
 from localshield.rag.loaders import LoaderError
 from localshield.rag.types import DocACL
+
+log = logging.getLogger("localshield.api")
+
+_UPLOAD_CHUNK_BYTES = 64 * 1024  # 64 KiB
+
+
+async def _read_upload_bounded(file: UploadFile, max_mb: int) -> bytes:
+    """Stream an upload in fixed chunks and abort immediately with HTTP 413 if it exceeds ``max_mb``."""
+    max_bytes = max_mb * 1024 * 1024
+    buf = bytearray()
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        if len(buf) + len(chunk) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Upload exceeds maximum allowed size ({max_mb} MB).",
+            )
+        buf.extend(chunk)
+    return bytes(buf)
 
 
 def create_app(
@@ -90,8 +113,19 @@ def create_app(
             raise HTTPException(status_code=401, detail=str(e)) from e
 
     # ---- Health ------------------------------------------------------------
-    @app.get("/api/v1/health", response_model=HealthResponse)
-    async def health(c: AppContainer = Depends(get_container)) -> HealthResponse:
+    @app.get("/api/v1/health")
+    async def public_health() -> dict[str, str]:
+        """Minimal public liveness probe (reveals no model/DB/backend internals)."""
+        return {"status": "ok"}
+
+    @app.get("/api/v1/admin/health", response_model=HealthResponse)
+    async def admin_health(
+        user: UserContext = Depends(get_current_user),
+        c: AppContainer = Depends(get_container),
+    ) -> HealthResponse:
+        eff = c.cfg.roles.resolve(list(user.roles))
+        if "admin" not in eff.roles:
+            raise HTTPException(status_code=403, detail="Admin role required for detailed health diagnostics.")
         db_status: dict[str, bool] = {}
         for db in c.cfg.databases.databases:
             try:
@@ -132,8 +166,14 @@ def create_app(
         assert c.runtime is not None
 
         async def event_gen() -> AsyncIterator[str]:
-            async for evt in c.runtime.astream_chat(body.query, user, session_id=body.session_id):  # type: ignore[union-attr]
-                yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'], default=str)}\n\n"
+            try:
+                async for evt in c.runtime.astream_chat(body.query, user, session_id=body.session_id):  # type: ignore[union-attr]
+                    yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'], default=str)}\n\n"
+            except (ValueError, PermissionError) as e:
+                yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+            except Exception:  # noqa: BLE001
+                log.exception("unhandled error in chat_stream")
+                yield f"event: error\ndata: {json.dumps({'error': 'Internal error while streaming response.'})}\n\n"
 
         return StreamingResponse(event_gen(), media_type="text/event-stream")
 
@@ -153,12 +193,12 @@ def create_app(
                 status_code=403,
                 detail=f"Classification '{classification}' exceeds your permitted levels.",
             )
-        data = await file.read()
+        data = await _read_upload_bounded(file, c.cfg.rag.ingestion.max_upload_mb)
         acl = DocACL(
             tenant_id=user.tenant_id,
             visibility="private",
             allowed_roles=[],
-            owner_id=user.user_id,  # strictly stamped from verified UserContext
+            owner_id=user.user_id,
             classification=classification,
             source_name=file.filename or "private_upload.txt",
         )
@@ -178,7 +218,7 @@ def create_app(
     @app.post("/api/v1/documents/company", response_model=DocumentUploadResponse)
     async def upload_company_document(
         file: UploadFile = File(...),
-        allowed_roles: str = Form(...),  # comma-separated roles
+        allowed_roles: str = Form(...),
         classification: str = Form("internal"),
         visibility: str = Form("company"),
         tenant_id: str | None = Form(None),
@@ -194,7 +234,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="visibility must be 'company' or 'department'")
         vis: Any = visibility
         roles_list = [r.strip() for r in allowed_roles.split(",") if r.strip()]
-        data = await file.read()
+        data = await _read_upload_bounded(file, c.cfg.rag.ingestion.max_upload_mb)
         try:
             acl = DocACL(
                 tenant_id=user.tenant_id,
@@ -225,7 +265,7 @@ def create_app(
     ) -> list[ApprovalView]:
         eff = c.cfg.roles.resolve(list(user.roles))
         recs = await c.audit.list_approvals(status=status, tenant_id=user.tenant_id)
-        visible = [
+        return [
             ApprovalView(
                 thread_id=r.thread_id,
                 request_id=r.request_id,
@@ -243,7 +283,6 @@ def create_app(
             for r in recs
             if r.tenant_id == user.tenant_id and ((set(eff.roles) & set(r.approver_roles)) or "admin" in eff.roles)
         ]
-        return visible
 
     @app.post("/api/v1/approvals/{thread_id}", response_model=ChatResponse)
     async def decide_approval(

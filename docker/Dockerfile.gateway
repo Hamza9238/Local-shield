@@ -10,10 +10,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 COPY pyproject.toml README.md ./
 COPY src ./src
 
-ARG EXTRAS="postgres,qdrant,docs,otel"
+ARG EXTRAS="postgres,qdrant,docs,otel,presidio,ldap"
+ARG SPACY_MODEL="en_core_web_sm"
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --upgrade pip \
-    && /opt/venv/bin/pip install ".[${EXTRAS}]"
+    && /opt/venv/bin/pip install ".[${EXTRAS}]" \
+    && if /opt/venv/bin/python -c "import spacy" 2>/dev/null; then /opt/venv/bin/python -m spacy download "${SPACY_MODEL}"; fi
 
 # ---- Runtime stage ----------------------------------------------------------
 FROM python:3.12-slim AS runtime

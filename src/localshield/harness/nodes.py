@@ -115,7 +115,8 @@ def build_nodes(deps: HarnessDeps) -> dict[str, Any]:
         configurable = config.get("configurable") or {}
         req_id = state.get("request_id") or configurable.get("request_id") or uuid.uuid4().hex
         thread_id = state.get("thread_id") or configurable.get("thread_id") or ""
-        raw_query = str(configurable.get("raw_query") or state.get("original_query") or "").strip()
+        # Pop raw query from ephemeral in-memory VaultRegistry (NEVER stored in LangGraph configurable/metadata)
+        raw_query = (deps.vaults.pop_raw_query(req_id) or str(state.get("original_query") or "")).strip()
         started_at = state.get("started_at") or time.monotonic()
 
         violations: list[PolicyViolation] = []
@@ -174,7 +175,8 @@ def build_nodes(deps: HarnessDeps) -> dict[str, Any]:
                 "final_response": "Please enter a non-empty question.",
             }
 
-        ok_rpm, retry_after = deps.rate_limiter.check(user.user_id, eff.requests_per_minute)
+        rl_key = f"{user.tenant_id}:{user.user_id}"
+        ok_rpm, retry_after = deps.rate_limiter.check(rl_key, eff.requests_per_minute)
         if not ok_rpm:
             violations.append({
                 "stage": "input_guard", "rule": "rate_limit", "severity": "block",
@@ -189,7 +191,7 @@ def build_nodes(deps: HarnessDeps) -> dict[str, Any]:
                 "final_response": f"Rate limit exceeded. Please retry in {max(1, int(retry_after))} seconds.",
             }
 
-        used_today = await deps.audit.tokens_used_today(user.user_id)
+        used_today = await deps.audit.tokens_used_today(user.user_id, tenant_id=user.tenant_id)
         if used_today >= eff.max_tokens_per_day:
             violations.append({
                 "stage": "input_guard", "rule": "daily_token_budget", "severity": "block",

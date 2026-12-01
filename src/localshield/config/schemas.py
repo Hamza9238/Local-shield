@@ -230,6 +230,8 @@ class DatabaseConfig(StrictModel):
     read_only: Literal[True] = True
     query_timeout_seconds: int = Field(default=10, gt=0, le=300)
     max_rows: int = Field(default=100, gt=0, le=100_000)
+    max_joins: int = Field(default=6, ge=0, le=32)
+    allow_recursive_cte: bool = False
     pool_size: int = Field(default=5, gt=0, le=100)
     schema_name: str | None = None
     mongo_database: str | None = None
@@ -506,6 +508,8 @@ class LDAPProviderConfig(StrictModel):
     name: str = "ldap"
     server_uri: str
     use_ssl: bool = True
+    tls_validate: bool = True
+    ca_certs_file: str | None = None
     bind_dn_env: str = "LDAP_BIND_DN"
     bind_password_env: str = "LDAP_BIND_PASSWORD"  # noqa: S105
     user_search_base: str
@@ -624,7 +628,7 @@ class InjectionConfig(StrictModel):
     onnx_model_path: str | None = None
     onnx_tokenizer_path: str | None = None
     threshold: float = Field(default=0.8, ge=0, le=1)
-    action: Literal["block", "warn", "hitl"] = "block"
+    action: Literal["block", "warn", "hitl"] = "warn"
     scan_retrieved_chunks: bool = True
     max_input_chars: int = Field(default=8000, gt=0)
 

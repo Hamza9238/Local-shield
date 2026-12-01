@@ -75,7 +75,29 @@ _BIND_NODES: tuple[type[exp.Expression], ...] = tuple(
 _SET_OP = getattr(exp, "SetOperation", exp.Union)
 
 DANGEROUS_FUNCTIONS = frozenset(
-    ["pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file", "pg_sleep", "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf", "pg_rotate_logfile", "pg_logdir_ls", "pg_advisory_lock", "pg_try_advisory_lock", "lo_import", "lo_export", "lo_get", "lo_put", "dblink", "dblink_exec", "dblink_connect", "set_config", "current_setting", "query_to_xml", "table_to_xml", "database_to_xml", "xp_cmdshell", "xp_dirtree", "xp_fileexist", "xp_regread", "xp_regwrite", "sp_executesql", "sp_oacreate", "sp_oamethod", "sp_configure", "openrowset", "opendatasource", "openquery", "load_file", "sys_exec", "sys_eval", "sleep", "benchmark", "get_lock", "release_lock", "load_extension", "readfile", "writefile", "edit", "fts3_tokenizer", "utl_file", "utl_http", "utl_tcp", "utl_smtp", "utl_inaddr", "httpuritype", "getclobval", "extractvalue", "updatexml", "read_csv", "read_csv_auto", "read_parquet", "read_json", "read_json_auto", "read_text", "read_blob", "glob", "copy_to", "sniff_csv", "parquet_scan", "json_scan", "csv_scan", "http_get", "http_post", "url_decode_exec", "system", "shell", "exec", "execute", "eval", "dbms_pipe", "dbms_lock", "dbms_scheduler"]
+    [
+        "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file", "pg_sleep",
+        "pg_sleep_for", "pg_sleep_until", "pg_terminate_backend", "pg_cancel_backend",
+        "pg_reload_conf", "pg_rotate_logfile", "pg_logdir_ls", "pg_advisory_lock",
+        "pg_try_advisory_lock", "lo_import", "lo_export", "lo_get", "lo_put",
+        "dblink", "dblink_exec", "dblink_connect", "set_config", "current_setting",
+        "query_to_xml", "table_to_xml", "database_to_xml",
+        "xp_cmdshell", "xp_dirtree", "xp_fileexist", "xp_regread", "xp_regwrite",
+        "sp_executesql", "sp_oacreate", "sp_oamethod", "sp_configure",
+        "openrowset", "opendatasource", "openquery", "load_file", "sys_exec", "sys_eval",
+        "sleep", "benchmark", "get_lock", "release_lock", "load_extension",
+        "readfile", "writefile", "edit", "fts3_tokenizer",
+        "utl_file", "utl_http", "utl_tcp", "utl_smtp", "utl_inaddr",
+        "httpuritype", "getclobval", "extractvalue", "updatexml",
+        "read_csv", "read_csv_auto", "read_parquet", "read_json", "read_json_auto",
+        "read_text", "read_blob", "glob", "copy_to", "sniff_csv",
+        "parquet_scan", "json_scan", "csv_scan", "http_get", "http_post", "url_decode_exec",
+        "system", "shell", "exec", "execute", "eval",
+        "dbms_pipe", "dbms_lock", "dbms_scheduler", "dbms_random",
+        # Memory / CPU amplification DoS functions (sqlglot maps lpad/rpad to exp.Pad -> "pad")
+        "randomblob", "zeroblob", "generate_series", "repeat", "lpad", "rpad", "pad",
+        "replicate", "space", "waitfor",
+    ]
 )
 DANGEROUS_PREFIXES = ("pg_", "xp_", "dbms_", "utl_", "sys_exec", "lo_import", "lo_export")
 DANGEROUS_QUALIFIERS = frozenset(
@@ -287,6 +309,8 @@ def validate_and_rewrite(
     core = check_read_only(root)
 
     for node in root.walk():
+        if isinstance(node, exp.With) and node.args.get("recursive") and not db.allow_recursive_cte:
+            raise SQLValidationError("recursive_cte", "Recursive CTEs (WITH RECURSIVE) are not allowed.")
         if isinstance(node, _BIND_NODES):
             raise SQLValidationError("bind_parameter", "Parameters/placeholders are not allowed in queries; use literals.")
         if isinstance(node, exp.Table):
@@ -298,6 +322,12 @@ def validate_and_rewrite(
             al = node.args.get("alias")
             if al is not None and al.args.get("columns"):
                 raise SQLValidationError("unsupported_table_clause", "Table alias column lists are not supported.")
+
+    join_count = sum(1 for _ in root.find_all(exp.Join))
+    if join_count > db.max_joins:
+        raise SQLValidationError(
+            "too_many_joins", f"Query uses {join_count} JOINs, exceeding the maximum allowed ({db.max_joins})."
+        )
 
     scopes = traverse_scope(core) if isinstance(core, (exp.Select, _SET_OP)) else []
     real: list[tuple[exp.Table, str]] = []

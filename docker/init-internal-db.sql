@@ -1,7 +1,7 @@
 -- ============================================================================
 -- LocalShield Internal PostgreSQL Schema
 -- Holds:
---   1. Immutable append-only audit_logs (UPDATE / DELETE blocked by trigger)
+--   1. Immutable hash-chained append-only audit_logs (UPDATE/DELETE blocked)
 --   2. Thread ownership & TTL registry (LangGraph checkpoint governance)
 --   3. Human-in-the-Loop (HITL) approval queue
 --   4. pgvector extension (optional vector backend)
@@ -10,7 +10,7 @@
 
 CREATE EXTENSION IF NOT EXISTS vector;
 
--- 1. Immutable append-only audit log
+-- 1. Immutable hash-chained append-only audit log
 CREATE TABLE IF NOT EXISTS audit_logs (
     id                   BIGSERIAL PRIMARY KEY,
     timestamp            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -29,12 +29,14 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     latency_ms           INTEGER NOT NULL,
     tokens_used          INTEGER NOT NULL DEFAULT 0,
     status               TEXT NOT NULL,
-    reasoning_excerpt    TEXT
+    reasoning_excerpt    TEXT,
+    prev_hash            TEXT NOT NULL DEFAULT '',
+    entry_hash           TEXT NOT NULL DEFAULT ''
 );
 
-CREATE INDEX IF NOT EXISTS idx_audit_user_ts ON audit_logs (user_id, timestamp DESC);
-CREATE INDEX IF NOT EXISTS idx_audit_req     ON audit_logs (request_id);
-CREATE INDEX IF NOT EXISTS idx_audit_status  ON audit_logs (status, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_tenant_user_ts ON audit_logs (tenant_id, user_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_req            ON audit_logs (request_id);
+CREATE INDEX IF NOT EXISTS idx_audit_status         ON audit_logs (status, timestamp DESC);
 
 CREATE OR REPLACE FUNCTION prevent_audit_mutation()
 RETURNS TRIGGER AS $$
@@ -83,4 +85,13 @@ CREATE TABLE IF NOT EXISTS hitl_approvals (
     expires_at          TIMESTAMPTZ
 );
 
-CREATE INDEX IF NOT EXISTS idx_hitl_status ON hitl_approvals (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_hitl_status ON hitl_approvals (tenant_id, status, created_at DESC);
+
+-- 4. Production Hardening: Separate least-privilege runtime role (cannot disable triggers or DELETE audit_logs)
+-- In production, run LocalShield gateway as `localshield_app` instead of the table-owner superuser:
+--   CREATE ROLE localshield_app LOGIN PASSWORD '<STRONG_APP_PASSWORD>';
+--   GRANT CONNECT ON DATABASE localshield TO localshield_app;
+--   GRANT USAGE ON SCHEMA public TO localshield_app;
+--   GRANT INSERT, SELECT ON audit_logs TO localshield_app;
+--   GRANT USAGE, SELECT ON SEQUENCE audit_logs_id_seq TO localshield_app;
+--   GRANT SELECT, INSERT, UPDATE, DELETE ON thread_registry, hitl_approvals TO localshield_app;

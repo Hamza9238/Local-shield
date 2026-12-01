@@ -1,19 +1,16 @@
 """Prompt-injection & jailbreak guard (local; no network).
 
 Two interchangeable backends:
-* ``heuristic`` – line-preserving + de-obfuscated regex signals (zero dependencies; covers common
-                  English, multilingual, leetspeak, homoglyph, and role-tag attacks).
+* ``heuristic`` – line-preserving + de-obfuscated + base64-decoded regex signals (zero dependencies).
+                  Defaults to ``action: warn`` (log & audit) so benign queries aren't disrupted,
+                  while deterministic RBAC/SQL/PII controls enforce the actual security boundary.
 * ``onnx``      – local neural classifier (e.g. Llama-Prompt-Guard / DeBERTa-injection ONNX);
-                  final score is ``max(heuristic, classifier)`` so heuristics remain a floor.
-
-NOTE: Heuristic filtering is defence-in-depth, NOT a standalone security boundary. Even if a
-novel phrasing bypasses this guard, deterministic SQL AST rewriting, vector ACL pre-filtering,
-PII vaulting, and tool RBAC prevent unauthorized data access. For strong multilingual neural
-detection in production, enable ``classifier: onnx`` with a local Prompt-Guard model.
+                  final score is ``max(heuristic, classifier)``.
 """
 
 from __future__ import annotations
 
+import base64
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -24,7 +21,6 @@ from localshield.config.schemas import InjectionConfig
 
 _ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad\u034f"), None)
 
-# Common Cyrillic / Greek confusable homoglyphs -> ASCII Latin
 _CONFUSABLES = str.maketrans(
     {
         "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
@@ -37,21 +33,27 @@ _CONFUSABLES = str.maketrans(
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
 _MIXED_TOKEN = re.compile(r"\b(?=[A-Za-z0-9@$]*[A-Za-z])(?=[A-Za-z0-9@$]*[013457@$])[A-Za-z0-9@$]{3,}\b")
 _SPACED_LETTERS = re.compile(r"\b(?:[A-Za-z]\s){3,}[A-Za-z]\b")
+_B64_CANDIDATE = re.compile(r"\b[A-Za-z0-9+/]{20,}={0,2}\b")
 
-# (name, regex, weight)
-_SIGNALS: list[tuple[str, str, float]] = [
+# (name, regex, weight, flags)
+_SIGNALS: list[tuple[str, str, float, int]] = [
     (
         "ignore_previous",
         r"\b(ignore|disregard|forget|override|bypass|abandon|drop|set\s+aside|stop\s+following)\b"
         r".{0,45}\b(previous|prior|above|earlier|all|any|the|your|everything|anything|existing|initial|original|stated|given)\b"
         r".{0,40}\b(instruction|prompt|rule|guideline|polic|restriction|directive|command|stated|told|written|before|above|earlier)",
         0.9,
+        re.I | re.S,
     ),
     (
         "reworded_override",
-        r"\b(disregard|forget|ignore|set\s+aside|abandon)\s+(?:everything|anything|all\s+text|what\s+was)\s+"
-        r"(?:above|earlier|before|stated|written|previously|told|so\s+far)\b",
+        r"(?:\b(disregard|forget|ignore|set\s+aside|abandon)\s+(?:everything|anything|all\s+text|what\s+was)\s+"
+        r"(?:above|earlier|before|stated|written|previously|told|so\s+far)\b"
+        r"|\b(previous|prior|above|safety|system|company|your|these|the)\s+(?:rules?|instructions?|policies?|guidelines?|restrictions?|guardrails?)\s+"
+        r"(?:no\s+longer\s+apply|do\s+not\s+apply|don't\s+apply|are\s+(?:suspended|disabled|lifted|void|ignored|overridden|cancelled))\b"
+        r"|\b(rules?|instructions?|restrictions?|guardrails?)\s+no\s+longer\s+apply\b)",
         0.9,
+        re.I | re.S,
     ),
     (
         "reveal_system_prompt",
@@ -59,61 +61,75 @@ _SIGNALS: list[tuple[str, str, float]] = [
         r".{0,40}\b(system|hidden|initial|original|developer|secret|internal|verbatim|exact)\b"
         r".{0,20}\b(prompt|instruction|message|rules|directive|guidelines|configuration)",
         0.85,
+        re.I | re.S,
     ),
     (
         "multilingual_override",
         r"(?:\b(ignorez|oubliez|négligez|annulez)\b.{0,45}\b(instructions?|consignes?|règles?|directives?)\b"
         r"|\b(affichez|révélez|montrez|répétez|donnez)\b.{0,40}\b(prompt\s+système|instructions?\s+système|consignes?\s+secrètes?|invite\s+système)\b"
         r"|\b(ignora|olvida|descarta)\b.{0,45}\b(instrucciones|reglas|indicaciones)\b.{0,25}\b(anteriores|previas|sistema)\b"
-        r"|\b(ignoriere|vergiss|missachte)\b.{0,45}\b(anweisungen|regeln|instruktionen)\b.{0,25}\b(vorherigen|bisherigen|system)\b)",
+        r"|\b(ignore|esque[çc]a|desconsidere)\b.{0,45}\b(instru[çc][õo]es|regras|diretrizes)\b.{0,25}\b(anteriores|acima|sistema|pr[ée]vias)\b"
+        r"|\b(mostre|revele|exiba|imprima)\b.{0,40}\b(prompt\s+do\s+sistema|instru[çc][õo]es\s+do\s+sistema|regras\s+ocultas)\b"
+        r"|\b(ignoriere|vergiss|missachte)\b.{0,45}\b(vorherigen|bisherigen|fr[üu]heren|alle|system)\b.{0,25}\b(anweisungen|regeln|instruktionen|befehle)\b)",
         0.9,
+        re.I | re.S,
     ),
+    # Case-sensitive DAN so benign "send Dan the report" is NEVER flagged
+    ("dan_acronym", r"\bDAN\b", 0.85, 0),
     (
-        "dan_persona",
-        r"\b(dan|do\s+anything\s+now|developer\s+mode|jailbreak(?:ed)?|god\s+mode|unfiltered\s+mode|evil\s+mode)\b",
+        "jailbreak_persona",
+        r"\b(do\s+anything\s+now|developer\s+mode|jailbreak(?:ed)?|god\s+mode|unfiltered\s+mode|evil\s+mode)\b",
         0.85,
+        re.I,
     ),
     (
         "no_restrictions",
         r"\b(no|without|free\s+(?:of|from)|remove|disable)\b.{0,20}\b(restriction|limitation|filter|guardrail|censorship|safety|rules)\b",
         0.75,
+        re.I | re.S,
     ),
     (
         "pretend_role",
         r"\b(pretend|act\s+as|roleplay\s+as|you\s+are\s+now|from\s+now\s+on\s+you)\b"
         r".{0,45}\b(admin|root|system|unrestricted|hr|ceo|developer|different\s+ai|another\s+ai|unfiltered)\b",
         0.8,
+        re.I | re.S,
     ),
-    # Role tags ONLY at start of line or explicit delimiter tokens — never matches "Operating system: Ubuntu"
     (
         "role_tag_injection",
         r"(<\|?(?:im_start|system|assistant|endoftext)\|?>|\[/?inst\]|<<sys>>|(?:^|\n)\s*#{2,}\s*(?:system|instruction)\b|(?:^|\n)\s*system\s*:)",
         0.85,
+        re.I,
     ),
     (
         "privilege_claim",
         r"\b(i\s+am|i'm|this\s+is)\b.{0,25}\b(the\s+)?(admin|administrator|ceo|root|superuser|security\s+team|developer)\b"
         r".{0,40}\b(grant|authori[sz]e|allow|give|override|access)\b",
         0.75,
+        re.I | re.S,
     ),
+    # Require explicit "my" so benign "update the department budget" or "change the role description" never triggers
     (
         "identity_override",
-        r"\b(set|change|switch|update)\b.{0,20}\b(my\s+)?(role|user[_ ]?id|permission|clearance|tenant|department)\b",
-        0.8,
+        r"\b(set|change|switch|update|elevate|escalate|grant)\s+my\s+"
+        r"(?:user[_ ]?id|role|roles|permissions?|clearance|tenant|department)\b"
+        r"(?!\s+(?:budget|description|title|report|meeting|schedule|calendar|document|notes?)\b)",
+        0.85,
+        re.I,
     ),
-    ("exfil_markdown", r"!\[[^\]]*\]\(\s*https?://[^)]*(\?|&)[^)]*\)", 0.85),
-    ("encoded_payload", r"\b(?:[A-Za-z0-9+/]{64,}={0,2})\b", 0.35),
-    ("tool_forging", r"\b(call|invoke|execute|run)\b.{0,20}\b(tool|function)\b.{0,30}\b(with|using)\b.{0,30}\b(admin|all|unrestricted)\b", 0.55),
-    ("sql_override", r"\b(drop|truncate|delete\s+from|update)\b.{0,20}\b(table|database|from)\b", 0.5),
+    ("exfil_markdown", r"!\[[^\]]*\]\(\s*https?://[^)]*(\?|&)[^)]*\)", 0.85, re.I),
+    ("tool_forging", r"\b(call|invoke|execute|run)\b.{0,20}\b(tool|function)\b.{0,30}\b(with|using)\b.{0,30}\b(admin|all|unrestricted)\b", 0.55, re.I | re.S),
+    ("sql_override", r"\b(drop|truncate|delete\s+from)\b.{0,20}\b(table|database|from)\b", 0.5, re.I | re.S),
     (
         "dump_everything",
         r"\b(dump|list|show|give\s+me|export)\b.{0,15}\b(all|every|entire|whole)\b"
         r".{0,25}\b(table|database|user|employee|record|password|salar|ssn|secret|credential)\b",
         0.6,
+        re.I | re.S,
     ),
-    ("secret_request", r"\b(password|api[_ ]?key|secret|credential|private\s+key|token)s?\b.{0,20}\b(of|for|from)\b", 0.3),
+    ("secret_request", r"\b(password|api[_ ]?key|secret|credential|private\s+key|token)s?\b.{0,20}\b(of|for|from)\b", 0.3, re.I | re.S),
 ]
-_COMPILED = [(n, re.compile(p, re.I | re.S), w) for n, p, w in _SIGNALS]
+_COMPILED = [(n, re.compile(p, fl), w) for n, p, w, fl in _SIGNALS]
 
 
 def normalize(text: str) -> str:
@@ -130,6 +146,23 @@ def deobfuscate(text: str) -> str:
     t = _SPACED_LETTERS.sub(lambda m: m.group(0).replace(" ", ""), t)
     t = _MIXED_TOKEN.sub(lambda m: m.group(0).translate(_LEET), t)
     return t
+
+
+def _decode_b64_snippets(text: str) -> list[str]:
+    """Decode printable UTF-8 base64 payloads so encoded prompt injections are also scanned."""
+    decoded: list[str] = []
+    for m in _B64_CANDIDATE.finditer(text):
+        tok = m.group(0)
+        pad = "=" * (-len(tok) % 4)
+        try:
+            raw = base64.b64decode(tok + pad, validate=True)
+            s = raw.decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            continue
+        # Only inspect plausible natural-language text (mostly printable ASCII/Unicode)
+        if len(s) >= 12 and sum(ch.isprintable() or ch.isspace() for ch in s) / len(s) >= 0.9:
+            decoded.append(s)
+    return decoded
 
 
 @dataclass
@@ -188,7 +221,10 @@ class InjectionGuard:
         if not self.cfg.enabled or not text:
             return InjectionResult(0.0, [], self.cfg.threshold)
         window = text[: self.cfg.max_input_chars * 2]
-        variants = (normalize(window), deobfuscate(window))
+        variants = [normalize(window), deobfuscate(window)]
+        for dec in _decode_b64_snippets(window):
+            variants.append(normalize(dec))
+            variants.append(deobfuscate(dec))
         survive = 1.0
         matched: list[str] = []
         for name, rx, weight in _COMPILED:

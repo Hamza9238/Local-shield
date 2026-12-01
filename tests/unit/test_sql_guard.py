@@ -63,6 +63,11 @@ def test_sql_rewrite_injects_row_filter_masks_and_strips_blocked(app_config) -> 
         ("SELECT load_extension('evil') FROM employees", "dangerous_function"),
         ("WITH x AS (DELETE FROM employees RETURNING *) SELECT * FROM x", "forbidden_statement"),
         ("SELECT * FROM sqlite_master", "table_not_allowed"),
+        ("SELECT randomblob(900000000) FROM employees", "dangerous_function"),
+        ("SELECT zeroblob(100000000) FROM employees", "dangerous_function"),
+        ("SELECT repeat('a', 10000000) FROM employees", "dangerous_function"),
+        ("SELECT lpad('a', 10000000, 'b') FROM employees", "dangerous_function"),
+        ("WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT x FROM cnt", "recursive_cte"),
     ],
 )
 def test_sql_guard_rejects_malicious_queries(app_config, bad_sql: str, expected_code: str) -> None:
@@ -71,6 +76,20 @@ def test_sql_guard_rejects_malicious_queries(app_config, bad_sql: str, expected_
     with pytest.raises(SQLValidationError) as exc:
         validate_and_rewrite(bad_sql, db, policy, _catalog_for_demo())
     assert exc.value.code == expected_code
+
+
+def test_sql_guard_enforces_max_joins_cap(app_config) -> None:
+    db = app_config.databases.get("company_demo").model_copy(update={"max_joins": 2})
+    policy = resolve_db_policy(db, app_config.roles, ["employee"])
+    sql = (
+        "SELECT d1.name FROM departments d1 "
+        "JOIN departments d2 ON d1.id = d2.id "
+        "JOIN departments d3 ON d2.id = d3.id "
+        "JOIN departments d4 ON d3.id = d4.id"
+    )
+    with pytest.raises(SQLValidationError) as exc:
+        validate_and_rewrite(sql, db, policy, _catalog_for_demo())
+    assert exc.value.code == "too_many_joins"
 
 
 @pytest.mark.parametrize("dialect", ["postgresql", "mysql", "mssql", "oracle", "sqlite", "duckdb"])

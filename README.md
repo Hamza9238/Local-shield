@@ -15,11 +15,11 @@
 
 | Layer | Tested End-to-End in CI | Implemented Adapter (Verify Against Your Live Service) |
 |---|---|---|
-| **Runtime & Harness** | FastAPI gateway, SSE stream, LangGraph `StateGraph`, HITL `interrupt()`/resume, tenant isolation, doom-loop halt, Typer CLI (`shield`), append-only SQLite audit triggers | `AsyncPostgresSaver` checkpoints, PostgreSQL audit triggers (`docker/init-internal-db.sql`), OTLP/Langfuse export |
-| **Databases** | SQLite adapter (live queries), `sqlglot` AST rewriting across PostgreSQL/MySQL/MSSQL/Oracle/SQLite/DuckDB dialects, MongoDB NoSQL query guard | Live PostgreSQL (incl. native RLS `set_config`), MySQL/MariaDB, MSSQL, Oracle, Snowflake, DuckDB, MongoDB drivers |
+| **Runtime & Harness** | FastAPI gateway, SSE stream, LangGraph `StateGraph`, SQLite checkpoint zero-PII verification, HMAC-signed HITL `interrupt()`/resume, tenant-scoped threads/quotas/approvals, doom-loop halt, Typer CLI (`shield`), hash-chained append-only audit triggers (SQLite + PostgreSQL CI service) | `AsyncPostgresSaver` checkpoints, OTLP/Langfuse export |
+| **Databases** | SQLite adapter (live queries), `sqlglot` AST rewriting + DoS guards (`WITH RECURSIVE`, `randomblob`/`repeat`, join cap) across PostgreSQL/MySQL/MSSQL/Oracle/SQLite/DuckDB, MongoDB NoSQL guard | Live PostgreSQL (incl. native RLS `set_config`), MySQL/MariaDB, MSSQL*, Oracle, Snowflake*, DuckDB, MongoDB drivers *(MSSQL & Snowflake have no session-level `SET TRANSACTION READ ONLY`; enforce read-only via AST + dedicated read-only DB credentials)* |
 | **Vector Stores** | `MemoryVectorStore` (ACL pre-filter, hybrid Dense+BM25 RRF, fingerprint lock, ingestion & ghost-chunk cleanup) | Qdrant (`store_qdrant.py`), PostgreSQL `pgvector` (`store_pgvector.py`), ChromaDB (`store_chroma.py`) |
-| **Auth** | `dev_local` JWT, hashed `api_key`, role inheritance & quotas, cross-tenant denial | Live OIDC/JWKS (`oidc_jwt`), LDAP/AD (`ldap_ad`) |
-| **Security Engines** | Built-in regex/checksum PII shield + reversible vault, de-obfuscated heuristic injection guard, polarity-aware lexical grounding, policy hooks | Microsoft Presidio + spaCy NER (`localshield[presidio]`), ONNX Prompt-Guard classifier (`localshield[onnx]`), live LLM `fast_grader` grounding, MCP servers (`localshield[mcp]`) |
+| **Auth** | `dev_local` JWT, hashed `api_key`, LDAPS `ssl.CERT_REQUIRED` + CA config, role inheritance & quotas, cross-tenant denial | Live OIDC/JWKS (`oidc_jwt`), live LDAP/AD directory (`ldap_ad`) |
+| **Security Engines** | NFKC + zero-width-normalized PII shield + reversible vault, labeled prompt-injection eval suite (default `action: warn`), polarity-aware lexical grounding, policy hooks | Microsoft Presidio + spaCy NER (included in default Docker image), ONNX Prompt-Guard classifier (`localshield[onnx]`), live LLM `fast_grader` grounding, MCP servers (`localshield[mcp]`) |
 
 ---
 
@@ -436,7 +436,8 @@ Declare `mcp_servers` in `config/tools.yaml` (supports `stdio` and internal-host
 
 | Method | Path | Required Auth / Role | Description |
 |---|---|---|---|
-| `GET` | `/api/v1/health` | Public | Liveness/readiness probe, air-gap flag, DB connectivity |
+| `GET` | `/api/v1/health` | Public | Minimal liveness probe (`{"status": "ok"}` only; hides internal topology) |
+| `GET` | `/api/v1/admin/health` | `admin` | Detailed readiness probe (version, air-gap flag, models, DB pings, vector backend) |
 | `POST` | `/api/v1/chat` | Authenticated | Execute query through the LangGraph security harness |
 | `POST` | `/api/v1/chat/stream` | Authenticated | Server-Sent Events (SSE) progress & final response stream |
 | `POST` | `/api/v1/documents/private` | Authenticated | Upload private document (`visibility=private`, `owner_id=user.user_id`) |

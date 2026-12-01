@@ -1,10 +1,14 @@
-"""LDAP / Active Directory provider (HTTP Basic -> bind -> group lookup -> roles)."""
+"""LDAP / Active Directory provider (HTTP Basic -> bind -> group lookup -> roles).
+
+Enforces TLS certificate validation (``ssl.CERT_REQUIRED``) by default when ``use_ssl=True``.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import base64
 import re
+import ssl
 from collections.abc import Callable
 from typing import Any
 
@@ -12,8 +16,8 @@ from localshield.auth.base import AuthError, BaseAuthProvider, RawIdentity
 from localshield.config.loader import resolve_secret
 from localshield.config.schemas import LDAPProviderConfig
 
-#: ``(server_uri, bind_dn, password, use_ssl) -> connection`` (ldap3-compatible). Injectable for tests.
-ConnectionFactory = Callable[[str, str, str, bool], Any]
+#: ``(server_uri, bind_dn, password, use_ssl, tls_validate, ca_certs_file) -> connection``.
+ConnectionFactory = Callable[[str, str, str, bool, bool, str | None], Any]
 
 _USERNAME_OK = re.compile(r"^[A-Za-z0-9._@\-]{1,128}$")
 
@@ -28,12 +32,25 @@ def _escape_filter(value: str) -> str:
     return "".join(out)
 
 
-def _default_factory(uri: str, dn: str, password: str, use_ssl: bool) -> Any:
+def _default_factory(
+    uri: str,
+    dn: str,
+    password: str,
+    use_ssl: bool,
+    tls_validate: bool = True,
+    ca_certs_file: str | None = None,
+) -> Any:
     try:
         import ldap3
     except ImportError as e:  # pragma: no cover
         raise RuntimeError("install localshield[ldap] to use the ldap_ad provider") from e
-    server = ldap3.Server(uri, use_ssl=use_ssl, get_info=ldap3.NONE)
+    tls = None
+    if use_ssl:
+        tls = ldap3.Tls(
+            validate=ssl.CERT_REQUIRED if tls_validate else ssl.CERT_NONE,
+            ca_certs_file=ca_certs_file,
+        )
+    server = ldap3.Server(uri, use_ssl=use_ssl, tls=tls, get_info=ldap3.NONE)
     return ldap3.Connection(server, user=dn, password=password, auto_bind=True, read_only=True)
 
 
@@ -53,6 +70,8 @@ class LDAPProvider(BaseAuthProvider):
             resolve_secret(c.bind_dn_env) or "",
             resolve_secret(c.bind_password_env) or "",
             c.use_ssl,
+            c.tls_validate,
+            c.ca_certs_file,
         )
         try:
             svc.search(
@@ -69,7 +88,7 @@ class LDAPProvider(BaseAuthProvider):
             dept = str(entry[c.department_attribute]) if c.department_attribute in entry else None
         finally:
             svc.unbind()
-        user = self._factory(c.server_uri, user_dn, password, c.use_ssl)  # user bind verifies password
+        user = self._factory(c.server_uri, user_dn, password, c.use_ssl, c.tls_validate, c.ca_certs_file)
         user.unbind()
         roles: list[str] = []
         for g in groups:

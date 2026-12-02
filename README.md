@@ -3,23 +3,23 @@
 **Enterprise Local LLM Security Harness & Modular RAG Platform**
 
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue.svg)](#prerequisites)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green.svg)](pyproject.toml)
-[![Air-Gapped by Default](https://img.shields.io/badge/deployment-air--gapped-0f766e.svg)](#5-step-by-step-company-setup-guide-a-z)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
+[![Air-Gapped by Default](https://img.shields.io/badge/deployment-air--gapped-0f766e.svg)](#5-complete-company-setup-guide-a-z-production-rollout)
 [![Policy-as-Code](https://img.shields.io/badge/config-YAML%20%2B%20Pydantic%20v2-6366f1.svg)](#6-customization--how-to-make-changes)
 
 **LocalShield** is an open-source, self-hosted, air-gapped-by-default security harness and modular RAG gateway for deploying **open-source LLMs** (Ollama, vLLM, SGLang, llama.cpp, LM Studio, LiteLLM Proxy) over company databases and internal documents. Security controls—authentication/RBAC, non-invasive SQL/NoSQL AST row & column filtering, PII vaulting, prompt-injection defense, HITL approvals, and append-only audit logging—are enforced deterministically in Python code and configured declaratively via `./config/*.yaml`.
 
-> **Project Status & Scope:** LocalShield ships as an **HTTP API** (`/api/v1/chat`, `/api/v1/chat/stream`) and **CLI** (`shield`)—there is no bundled Web UI yet (it pairs with any frontend or reverse-proxied chat client). See the [Support & Verification Matrix](#support--verification-matrix) below for exactly which adapters are exercised in CI versus implemented for bring-your-own-service deployments.
+> **Project Status & Scope:** LocalShield ships with an **HTTP API** (`/api/v1/chat`, `/api/v1/chat/stream`), a **CLI** (`shield`), and a **100% air-gapped built-in Web UI** (served at `/` and `/ui` with zero external CDN requests—supporting streaming chat, citations, validated SQL disclosure, HITL approvals, and private document uploads). See [CHANGELOG.md](CHANGELOG.md) and the [Support & Verification Matrix](#support--verification-matrix) below for exactly which adapters are exercised in CI versus require verification against your live services.
 
 ### Support & Verification Matrix
 
-| Layer | Tested End-to-End in CI | Implemented Adapter (Verify Against Your Live Service) |
+| Layer | Tested in CI | Live-Service Verification Notes |
 |---|---|---|
-| **Runtime & Harness** | FastAPI gateway, SSE stream, LangGraph `StateGraph`, SQLite checkpoint zero-PII verification, HMAC-signed HITL `interrupt()`/resume, tenant-scoped threads/quotas/approvals, doom-loop halt, Typer CLI (`shield`), hash-chained append-only audit triggers (SQLite + PostgreSQL CI service) | `AsyncPostgresSaver` checkpoints, OTLP/Langfuse export |
-| **Databases** | SQLite adapter (live queries), `sqlglot` AST rewriting + DoS guards (`WITH RECURSIVE`, `randomblob`/`repeat`, join cap) across PostgreSQL/MySQL/MSSQL/Oracle/SQLite/DuckDB, MongoDB NoSQL guard | Live PostgreSQL (incl. native RLS `set_config`), MySQL/MariaDB, MSSQL*, Oracle, Snowflake*, DuckDB, MongoDB drivers *(MSSQL & Snowflake have no session-level `SET TRANSACTION READ ONLY`; enforce read-only via AST + dedicated read-only DB credentials)* |
-| **Vector Stores** | `MemoryVectorStore` (ACL pre-filter, hybrid Dense+BM25 RRF, fingerprint lock, ingestion & ghost-chunk cleanup) | Qdrant (`store_qdrant.py`), PostgreSQL `pgvector` (`store_pgvector.py`), ChromaDB (`store_chroma.py`) |
-| **Auth** | `dev_local` JWT, hashed `api_key`, LDAPS `ssl.CERT_REQUIRED` + CA config, role inheritance & quotas, cross-tenant denial | Live OIDC/JWKS (`oidc_jwt`), live LDAP/AD directory (`ldap_ad`) |
-| **Security Engines** | NFKC + zero-width-normalized PII shield + reversible vault, labeled prompt-injection eval suite (default `action: warn`), polarity-aware lexical grounding, policy hooks | Microsoft Presidio + spaCy NER (included in default Docker image), ONNX Prompt-Guard classifier (`localshield[onnx]`), live LLM `fast_grader` grounding, MCP servers (`localshield[mcp]`) |
+| **Runtime & Harness** | FastAPI gateway, air-gapped Web UI (`/` & `/ui`), SSE stream, LangGraph `StateGraph`, SQLite checkpoint zero-PII verification, HMAC-signed HITL `interrupt()`/resume, tenant-scoped threads/quotas/approvals, doom-loop halt, Typer CLI (`shield`), hash-chained append-only audit triggers (SQLite + live PostgreSQL 16 CI service) | Verify `AsyncPostgresSaver` checkpoints & OTLP/Langfuse export against your live infrastructure |
+| **Databases** | Live SQLite queries, live PostgreSQL 16 integration job, `sqlglot` AST rewriting + DoS guards (`WITH RECURSIVE`, `randomblob`/`repeat`/`pad`, join cap) across 6 SQL dialects, `MongoDBAdapter` unit tests (`find`/`count`/`aggregate` + field masking) & NoSQL guard | Verify live drivers for MySQL/MariaDB, MSSQL*, Oracle, Snowflake*, DuckDB, and live MongoDB *(MSSQL & Snowflake lack session-level `SET TRANSACTION READ ONLY`; enforce read-only via AST + dedicated read-only DB credentials)* |
+| **Vector Stores** | `MemoryVectorStore` (end-to-end ACL pre-filter, hybrid Dense+BM25 RRF, fingerprint lock, ghost-chunk cleanup), plus `QdrantVectorStore` and `ChromaVectorStore` unit tests (filter & in-process ACL defense) | Verify live Qdrant, PostgreSQL `pgvector`, or ChromaDB services in staging before production rollout |
+| **Auth** | `dev_local` JWT, hashed `api_key`, `OIDCJWTProvider` (real RS256 cryptographic verification, expiry/audience/alg-downgrade tests), `LDAPProvider` (Basic auth, LDAPS `ssl.CERT_REQUIRED` + CA config, filter escaping), role inheritance & cross-tenant denial | Verify live OIDC/JWKS (`oidc_jwt`) and live LDAP/AD directory (`ldap_ad`) against your corporate IdP |
+| **Security Engines** | NFKC + zero-width-normalized PII shield (SSNs, CNICs, international/PK phones, addresses, spoken emails, international names) + reversible vault, labeled prompt-injection eval suite (default `action: warn` tripwire), polarity/scope/number/synonym-aware grounding verifier, policy hooks | Install `localshield[presidio]` + `en_core_web_sm` (bundled in default Docker image) for full NER and `localshield[onnx]` for neural Prompt-Guard blocking; verify live LLM `fast_grader` & MCP servers |
 
 ---
 
@@ -132,6 +132,10 @@ python -m venv .venv
 # Windows (PowerShell): .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev,docs]"
 
+# Optional (recommended for production PII NER & neural prompt-injection blocking):
+# pip install -e ".[dev,docs,presidio,onnx]"
+# python -m spacy download en_core_web_sm
+
 # 3. Generate a local .env (with random dev JWT secret) and seed the demo company DB
 shield init
 
@@ -145,12 +149,13 @@ shield db introspect
 shield redteam
 pytest -v
 
-# 7. (Optional) Start a local Ollama model, ingest sample docs, and run the gateway
+# 7. (Optional) Start a local Ollama model, ingest sample docs, and run the gateway + Web UI
 ollama pull llama3.1:8b qwen2.5-coder:7b llama3.2:3b nomic-embed-text
 shield ingest examples/sample_docs
 shield serve --port 8000
+# Open http://localhost:8000/ in your browser for the air-gapped Web UI console
 
-# 8. Mint a dev JWT and query the gateway
+# 8. Mint a dev JWT and query the gateway (or paste the token into the Web UI)
 TOKEN=$(shield dev-token --user eng_alice --roles engineer --department Engineering)
 curl -s -X POST http://localhost:8000/api/v1/chat \
   -H "Authorization: Bearer $TOKEN" \

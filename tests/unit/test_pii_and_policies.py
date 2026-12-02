@@ -63,15 +63,21 @@ def test_pii_fallback_catches_cnic_pk_phone_undashed_ssn_address_and_names(app_c
     sample = (
         "Dear John Smith, SSN: 123456789, CNIC 35202-1234567-1, "
         "call +92 300 1234567 or 0321-7654321 at 742 Evergreen Terrace. "
-        "Obfuscated SSN 123\u200b-45-6789 and fullwidth email \uff41\uff4c\uff49\uff43\uff45\uff20\uff43\uff4f\uff52\uff50\uff0e\uff4c\uff4f\uff43\uff41\uff4c."
+        "Obfuscated SSN 123\u200b-45-6789 and fullwidth email \uff41\uff4c\uff49\uff43\uff45\uff20\uff43\uff4f\uff52\uff50\uff0e\uff4c\uff4f\uff43\uff41\uff4c. "
+        "Also Maria Garcia, Ahmed Khan, Priya Natarajan, and bob at corp dot com."
     )
     vault = shield.new_vault("req-intl", can_unmask=False)
     san = shield.sanitize(sample, where="user_input", vault=vault)
     for secret in (
         "John Smith", "123456789", "35202-1234567-1", "+92 300 1234567", "0321-7654321",
         "742 Evergreen Terrace", "123\u200b-45-6789", "\uff41\uff4c\uff49\uff43\uff45\uff20\uff43\uff4f\uff52\uff50\uff0e\uff4c\uff4f\uff43\uff41\uff4c",
+        "Maria Garcia", "Ahmed Khan", "Priya Natarajan", "bob at corp dot com",
     ):
         assert secret not in san, f"expected '{secret}' to be masked in: {san}"
+
+    # Non-person capitalized enterprise phrases must NOT be falsely masked as PERSON
+    benign = "Operating System review by Staff Engineer for Company Policy in Human Resources."
+    assert shield.sanitize(benign, where="user_input", vault=vault) == benign
 
 
 def test_grounding_detects_negation_contradiction_and_allows_paraphrase() -> None:
@@ -85,13 +91,22 @@ def test_grounding_detects_negation_contradiction_and_allows_paraphrase() -> Non
     ok_num, _ = lexical_groundedness("Full-time employees receive 35 days of paid time off.", evidence, 0.55)
     assert ok_num is False
 
-    # Faithful paraphrase MUST pass
-    ok_para, _ = lexical_groundedness(
-        "Full-time employees get 20 days of paid time off each calendar year and 10 company holidays.",
+    # Faithful paraphrase (including spelled-out numbers & domain synonyms) MUST pass
+    ok_para, msg_para = lexical_groundedness(
+        "Full-time staff get twenty vacation days annually and ten company holidays.",
         evidence,
         0.55,
     )
-    assert ok_para is True
+    assert ok_para is True, msg_para
+
+    # Restrictive qualifier / scope contradiction ("only if they are part-time") MUST fail
+    ok_scope, msg_scope = lexical_groundedness(
+        "Employees get 20 days of PTO only if they are part-time.",
+        evidence,
+        0.55,
+    )
+    assert ok_scope is False
+    assert "contradiction" in msg_scope.lower() or "restrictive" in msg_scope.lower()
 
 
 def test_policy_engine_topics_regex_disclaimers_and_hitl(app_config) -> None:

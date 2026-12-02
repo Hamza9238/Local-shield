@@ -208,6 +208,80 @@ def _ip_ok(raw: str) -> bool:
     return len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts)
 
 
+# Curated high-frequency international given names (Western, Hispanic, South Asian/Muslim, East Asian)
+# used by the zero-dependency RegexEngine to catch uncued "FirstName LastName" spans without flagging
+# capitalized enterprise phrases like "Staff Engineer", "Operating System", or "Company Policy".
+# For full open-domain NER, install `localshield[presidio]` + `en_core_web_sm`.
+_COMMON_FIRST_NAMES: frozenset[str] = frozenset(
+    {
+        "aaron", "abigail", "adam", "adrian", "adriana", "ahmed", "aisha", "alan", "albert",
+        "alex", "alexander", "alexandra", "ali", "alice", "amanda", "amber", "amelia", "amit",
+        "amna", "amy", "ana", "ananya", "andrea", "andres", "andrew", "angela", "anna", "anthony",
+        "antonio", "arjun", "arthur", "asad", "ashley", "audrey", "austin", "ava", "ayesha",
+        "barbara", "benjamin", "betty", "beverly", "bilal", "bob", "bobby", "bradley", "brandon",
+        "brenda", "brian", "brittany", "bruce", "bryan", "camila", "carl", "carlos", "carmen",
+        "carol", "caroline", "catherine", "charles", "charlotte", "cheryl", "chloe", "christian",
+        "christina", "christine", "christopher", "claire", "claudia", "cynthia", "dan", "daniel",
+        "danielle", "david", "deborah", "debra", "deepak", "denise", "dennis", "diana", "diane",
+        "diego", "donald", "donna", "doris", "dorothy", "douglas", "dylan", "eduardo", "edward",
+        "eleanor", "elena", "elizabeth", "ella", "emily", "emma", "eric", "ethan", "eugene",
+        "eva", "eve", "evelyn", "faisal", "farhan", "fatima", "fernando", "frances", "francisco",
+        "frank", "gabriel", "gabriela", "gary", "george", "gerald", "gloria", "grace", "gregory",
+        "hamza", "hannah", "hans", "harold", "hassan", "heather", "helen", "henry", "hina",
+        "imran", "irene", "isabella", "jack", "jacob", "jacqueline", "james", "jane", "janet",
+        "janice", "jason", "javier", "jean", "jeffrey", "jennifer", "jeremy", "jerry", "jesse",
+        "jessica", "joan", "joe", "john", "johnny", "jonathan", "jordan", "jorge", "jose",
+        "joseph", "joshua", "joyce", "juan", "judith", "judy", "julia", "julie", "justin",
+        "kamran", "karen", "kashif", "katherine", "kathleen", "kathryn", "katie", "kavita",
+        "keith", "kelly", "kenneth", "kevin", "kimberly", "kyle", "larry", "laura", "lauren",
+        "lawrence", "layla", "leah", "li", "liam", "lillian", "lily", "linda", "lisa", "logan",
+        "lori", "louis", "lucia", "lucy", "luis", "lukas", "madison", "manuel", "marcus",
+        "margaret", "maria", "marie", "marilyn", "mark", "martha", "martin", "mary", "matthew",
+        "maya", "meera", "megan", "melissa", "mia", "michael", "michelle", "miguel", "muhammad",
+        "nadia", "nancy", "naomi", "natalia", "natalie", "nathan", "naveed", "neha", "nicholas",
+        "nicole", "nida", "noah", "nora", "oliver", "olivia", "omar", "pamela", "patricia",
+        "patrick", "paul", "paula", "pedro", "penelope", "peter", "philip", "pooja", "priya",
+        "rachel", "raj", "ramesh", "ravi", "raymond", "rebecca", "ricardo", "richard", "rizwan",
+        "robert", "roberto", "roger", "rohan", "ronald", "rosa", "rose", "roy", "russell",
+        "ruth", "ryan", "saad", "salman", "samantha", "samuel", "sana", "sandra", "sanjay",
+        "sara", "sarah", "scott", "sean", "shahid", "sharon", "shirley", "sofia", "sophia",
+        "sophie", "stefan", "stephanie", "stephen", "steven", "sunita", "suresh", "susan",
+        "tammy", "tariq", "teresa", "terry", "theresa", "thomas", "timothy", "tyler", "usman",
+        "valeria", "veronica", "victoria", "vikram", "vincent", "virginia", "walter", "waqas",
+        "wayne", "wei", "william", "willie", "yousaf", "zachary", "zainab", "zoe",
+    }
+)
+
+_NON_PERSON_SURNAMES: frozenset[str] = frozenset(
+    {
+        "avenue", "bank", "benefits", "bonus", "boulevard", "calendar", "center", "centre",
+        "company", "corp", "corporation", "court", "days", "department", "director", "drive",
+        "engineer", "engineering", "finance", "group", "guide", "handbook", "health", "hospital",
+        "hours", "inc", "lane", "leave", "llc", "logistics", "ltd", "manager", "manual",
+        "memo", "month", "office", "parkway", "pay", "place", "plan", "policy", "project",
+        "quarter", "report", "resources", "review", "road", "salary", "service", "services",
+        "solutions", "street", "support", "system", "systems", "team", "technologies", "terrace",
+        "time", "university", "way", "year",
+    }
+)
+
+
+_FIRST_NAME_ALT = "|".join(sorted(n.capitalize() for n in _COMMON_FIRST_NAMES))
+
+
+def _person_not_non_name(raw: str) -> bool:
+    parts = raw.split()
+    return len(parts) >= 1 and all(p.lower().rstrip(".") not in _NON_PERSON_SURNAMES for p in parts)
+
+
+def _uncued_person_ok(raw: str) -> bool:
+    parts = raw.split()
+    if len(parts) < 2:
+        return False
+    last = parts[-1].lower().rstrip(".")
+    return last not in _NON_PERSON_SURNAMES
+
+
 @dataclass
 class _Rule:
     entity: str
@@ -219,6 +293,20 @@ class _Rule:
 
 _BUILTIN_RULES: list[_Rule] = [
     _Rule("EMAIL_ADDRESS", re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), 0.95),
+    # Spoken / obfuscated emails: "bob at corp dot com", "alice [at] company (dot) org", "user (at) corp.com"
+    _Rule(
+        "EMAIL_ADDRESS",
+        re.compile(
+            r"\b[A-Za-z0-9._%+\-]+(?:"
+            r"\s+(?:at|\[at\]|\(at\))\s+[A-Za-z0-9\-]+"
+            r"(?:\s+(?:dot|\[dot\]|\(dot\))\s+[A-Za-z0-9\-]+)*"
+            r"\s+(?:dot|\[dot\]|\(dot\))\s+[A-Za-z]{2,10}"
+            r"|\s*(?:\[at\]|\(at\))\s*[A-Za-z0-9.\-]+\.[A-Za-z]{2,10}"
+            r")\b",
+            re.I,
+        ),
+        0.85,
+    ),
     _Rule("US_SSN", re.compile(r"\b\d{3}[- ]\d{2}[- ]\d{4}\b"), 0.85, _ssn_ok),
     # Undashed 9-digit SSN in explicit SSN context (e.g. "SSN: 123456789")
     _Rule(
@@ -267,6 +355,14 @@ _BUILTIN_RULES: list[_Rule] = [
             r"([A-Z][a-z]+(?:\s+[A-Z]\.?)?\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?))\b"
         ),
         0.65,
+        _person_not_non_name,
+    ),
+    # Uncued international "FirstName LastName" heuristic anchored on curated given names + non-person stoplist
+    _Rule(
+        "PERSON",
+        re.compile(rf"\b(?:{_FIRST_NAME_ALT})(?:\s+[A-Z]\.?)?\s+[A-Z][a-z]{{1,24}}\b"),
+        0.6,
+        _uncued_person_ok,
     ),
 ]
 
@@ -288,7 +384,7 @@ class RegexEngine:
                 if rule.group:
                     val = m.group(rule.group)
                     start, end = m.start(rule.group), m.end(rule.group)
-                elif rule.entity == "PERSON":
+                elif rule.entity == "PERSON" and m.lastindex:
                     # Prefer captured name span over cue prefix
                     grp = 1 if m.group(1) else 2
                     val = m.group(grp)

@@ -110,10 +110,13 @@ async def test_cross_department_sql_leakage_blocked(tmp_path: Path, app_config, 
         res = await container.runtime.chat("List all employees in the company", alice)  # type: ignore[union-attr]
         assert res.status == "ok"
         ctx = seen_db_context[0]
-        # Engineering rows visible
-        assert "Alice Chen" in ctx
+        # Engineering rows visible (person names may be vaulted as <PERSON_N> for non-PII-unmask roles)
+        assert "Engineering" in ctx
+        assert "Staff Engineer" in ctx
+        assert "eng_alice" in ctx
         # Other departments NEVER visible
         assert "Carol Novak" not in ctx
+        assert "HR Director" not in ctx
         assert "Eve Lindqvist" not in ctx
         assert "Zoe Sterling" not in ctx
         # Blocked columns NEVER present

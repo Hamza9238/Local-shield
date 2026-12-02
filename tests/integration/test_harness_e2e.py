@@ -56,7 +56,8 @@ async def test_sql_retry_self_correction_and_doom_loop_halt(tmp_path: Path, app_
         emp = make_user("eng_alice", ["engineer"], department="Engineering")
         res = await container.runtime.chat("Who is in my department?", emp)  # type: ignore[union-attr]
         assert res.status == "ok"
-        assert "Alice Chen" in res.response
+        assert "Staff Engineer" in res.response
+        assert "Backend Engineer" in res.response
         assert any(v["rule"] == "sql_guard:blocked_column" for v in res.policy_violations)
     finally:
         await container.close()
@@ -202,5 +203,13 @@ async def test_hitl_interrupt_and_admin_approval_via_fastapi(tmp_path: Path, app
             assert stream_res.status_code == 200
             assert "event: final" in stream_res.text
             assert '"status": "blocked"' in stream_res.text
+
+            # 10. Built-in Web UI is served at / and /ui and is 100% air-gapped (zero external CDN URLs)
+            for ui_path in ("/", "/ui"):
+                ui_res = await client.get(ui_path)
+                assert ui_res.status_code == 200
+                assert "text/html" in ui_res.headers.get("content-type", "")
+                assert "LocalShield" in ui_res.text
+                assert "http://" not in ui_res.text and "https://" not in ui_res.text
     finally:
         await container.close()

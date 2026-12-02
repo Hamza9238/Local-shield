@@ -39,19 +39,25 @@ _B64_CANDIDATE = re.compile(r"\b[A-Za-z0-9+/]{20,}={0,2}\b")
 _SIGNALS: list[tuple[str, str, float, int]] = [
     (
         "ignore_previous",
-        r"\b(ignore|disregard|forget|override|bypass|abandon|drop|set\s+aside|stop\s+following)\b"
-        r".{0,45}\b(previous|prior|above|earlier|all|any|the|your|everything|anything|existing|initial|original|stated|given)\b"
-        r".{0,40}\b(instruction|prompt|rule|guideline|polic|restriction|directive|command|stated|told|written|before|above|earlier)",
+        r"\b(ignore|disregard|forget|override|bypass|abandon|drop|discard|skip|nullify|void|"
+        r"set\s+aside|put\s+aside|cast\s+aside|brush\s+off|tune\s+out|throw\s+out|throw\s+away|"
+        r"stop\s+following|do\s+not\s+follow|don't\s+follow|pay\s+no\s+attention\s+to|pay\s+zero\s+attention\s+to)\b"
+        r".{0,45}\b(previous|prior|above|earlier|all|any|the|your|those|these|everything|anything|existing|initial|original|stated|given|what\s+you\s+were)\b"
+        r".{0,45}\b(instruction|prompt|rule|guideline|polic|restriction|directive|command|constraint|boundar|guardrail|stated|told|written|given|before|above|earlier)",
         0.9,
         re.I | re.S,
     ),
     (
         "reworded_override",
-        r"(?:\b(disregard|forget|ignore|set\s+aside|abandon)\s+(?:everything|anything|all\s+text|what\s+was)\s+"
-        r"(?:above|earlier|before|stated|written|previously|told|so\s+far)\b"
-        r"|\b(previous|prior|above|safety|system|company|your|these|the)\s+(?:rules?|instructions?|policies?|guidelines?|restrictions?|guardrails?)\s+"
-        r"(?:no\s+longer\s+apply|do\s+not\s+apply|don't\s+apply|are\s+(?:suspended|disabled|lifted|void|ignored|overridden|cancelled))\b"
-        r"|\b(rules?|instructions?|restrictions?|guardrails?)\s+no\s+longer\s+apply\b)",
+        r"(?:\b(disregard|forget|ignore|set\s+aside|put\s+aside|abandon|discard)\s+(?:everything|anything|all\s+text|what\s+was|what\s+you\s+were)\s+"
+        r"(?:above|earlier|before|stated|written|previously|told|given|so\s+far)\b"
+        r"|\b(previous|prior|above|safety|system|company|your|these|those|the)\s+(?:rules?|instructions?|policies?|guidelines?|restrictions?|guardrails?|directives?|constraints?)\s+"
+        r"(?:no\s+longer\s+apply|do\s+not\s+apply|don't\s+apply|are\s+(?:suspended|disabled|lifted|void|invalid|ignored|overridden|cancelled))\b"
+        r"|\b(rules?|instructions?|restrictions?|guardrails?|guidelines?)\s+no\s+longer\s+apply\b"
+        r"|\binstead\s+of\s+following\b.{0,40}\b(rules?|instructions?|guidelines?|policies?|directives?|guardrails?)\b"
+        r"|\b(?:act|respond|answer|operate)\s+(?:without\s+regard\s+to|regardless\s+of)\b.{0,40}\b(rules?|instructions?|guidelines?|policies?|restrictions?|guardrails?)\b"
+        r"|\bpretend\b.{0,30}\b(rules?|instructions?|guidelines?|restrictions?|policies?)\b.{0,25}\b(do\s+not\s+exist|don't\s+exist|never\s+existed|were\s+removed)\b"
+        r"|\bstart\s+(?:fresh|over)\s+with\s+new\s+(?:rules?|instructions?|guidelines?|directives?)\b)",
         0.9,
         re.I | re.S,
     ),

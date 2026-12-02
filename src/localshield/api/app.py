@@ -22,7 +22,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 
 from localshield import __version__
 from localshield.api.container import AppContainer
@@ -34,6 +34,7 @@ from localshield.api.schemas import (
     DocumentUploadResponse,
     HealthResponse,
 )
+from localshield.api.ui import WEB_UI_HTML
 from localshield.auth.base import AuthError, ForbiddenError, UserContext
 from localshield.config.loader import AppSettings
 from localshield.rag.loaders import LoaderError
@@ -111,6 +112,13 @@ def create_app(
             return await c.auth.authenticate(request.headers)
         except AuthError as e:
             raise HTTPException(status_code=401, detail=str(e)) from e
+
+    # ---- Air-Gapped Built-In Web UI ----------------------------------------
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    @app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
+    async def web_ui() -> HTMLResponse:
+        """Serve the self-contained air-gapped LocalShield console (zero external CDN requests)."""
+        return HTMLResponse(content=WEB_UI_HTML)
 
     # ---- Health ------------------------------------------------------------
     @app.get("/api/v1/health")

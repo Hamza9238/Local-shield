@@ -3,9 +3,17 @@
 All notable changes to **LocalShield** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - 2026-12-02
+## [0.1.0] - 2026-12-04
 
 ### Added
+- **No-GPU `--demo` Mode, `shield quickstart`, `shield doctor`, `Makefile`, & `config/models.small.yaml`**:
+  - `shield serve --demo` and `shield quickstart --demo` let anyone try RBAC RAG, `sqlglot` AST rewriting, PII vaulting, HITL approvals, and Policy Auto-Updating in under 2 minutes with zero Ollama downloads.
+  - `shield doctor` diagnoses Python version, `.env` secrets/placeholders, YAML config, vector backend extras, Presidio, and Ollama reachability with exact fix commands.
+  - Bundled starter `config/` and `examples/` inside the wheel (`pyproject.toml` force-include) so `shield init` works from any directory outside the repo.
+  - Shipped `config/auth.prod.yaml` and a `demo` Docker Compose profile (`docker compose --env-file .env -f docker/compose.yaml --profile demo up --build`).
+- **Policy Document Auto-Updater** (`src/localshield/security/policy_updater.py`):
+  - Admin-only API (`POST /api/v1/admin/policies/from-document`), CLI (`shield policy update-from-doc`), and Web UI **Policy Updater** tab.
+  - Reads any policy document (PDF, DOCX, MD, TXT, YAML, or pasted text), extracts structured rule updates via the local LLM (with offline deterministic fallback), validates via Pydantic v2, creates `policies.yaml.bak`, and hot-reloads live in memory.
 - **Deterministic LangGraph Security Harness** (`src/localshield/harness/`):
   - Ephemeral in-memory `VaultRegistry` for PII placeholders and raw user queries (raw user queries and PII never reach LangGraph checkpoints).
   - Read-only `sqlglot` AST SQL guard with table/column ACLs, row-level tenant/department predicate injection, and SQL DoS mitigations (`randomblob`, `zeroblob`, `generate_series`, `repeat`, `lpad`/`rpad`/`pad`, `WITH RECURSIVE` rejection, and `max_joins` limit).

@@ -1,0 +1,44 @@
+# =============================================================================
+# models.small.yaml — Lightweight single-model profile (~5 GB download)
+# =============================================================================
+# Copy over config/models.yaml (or copy into a custom config dir) to run all
+# chat, routing, SQL, and grading roles on a single local Ollama model.
+# Pull with: ollama pull qwen2.5:7b nomic-embed-text
+# =============================================================================
+
+air_gapped: true
+allowed_hosts: []
+
+supply_chain:
+  allowed_weight_formats: [safetensors, gguf]
+  record_model_sha256: true
+
+models:
+  qwen25_7b:
+    kind: chat
+    engine: ollama
+    base_url: "${OLLAMA_BASE_URL:-http://localhost:11434}/v1"
+    model_id: "qwen2.5:7b"
+    context_window: 32768
+    max_output_tokens: 2048
+    temperature: 0.1
+    timeout_seconds: 120
+    capabilities:
+      native_tool_calling: true
+      structured_json_schema: true
+      supports_system_message: true
+      is_reasoning_model: false
+
+  nomic_embed:
+    kind: embedding
+    engine: ollama
+    base_url: "${OLLAMA_BASE_URL:-http://localhost:11434}/v1"
+    model_id: "nomic-embed-text"
+    embedding_dimensions: 768
+    timeout_seconds: 60
+
+routing:
+  chat_default: qwen25_7b
+  sql_specialist: qwen25_7b
+  fast_grader: qwen25_7b
+  embedding: nomic_embed

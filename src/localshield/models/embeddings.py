@@ -11,6 +11,7 @@ from typing import Protocol
 import httpx
 
 from localshield.config.schemas import ModelEntry
+from localshield.models.client import ModelBackendUnavailableError
 
 HASHING_MODEL_ID = "localshield-hashing"
 
@@ -25,6 +26,7 @@ class Embedder(Protocol):
 class OpenAICompatEmbedder:
     def __init__(self, entry: ModelEntry, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.model_id = entry.model_id
+        self.base_url = entry.base_url
         self.dimensions = int(entry.embedding_dimensions or 0)
         headers = {}
         if entry.api_key_env and os.environ.get(entry.api_key_env):
@@ -38,8 +40,11 @@ class OpenAICompatEmbedder:
         out: list[list[float]] = []
         for i in range(0, len(texts), 32):
             batch = texts[i : i + 32]
-            r = await self._http.post("/embeddings", json={"model": self.model_id, "input": batch})
-            r.raise_for_status()
+            try:
+                r = await self._http.post("/embeddings", json={"model": self.model_id, "input": batch})
+                r.raise_for_status()
+            except (httpx.ConnectError, httpx.ConnectTimeout) as ex:
+                raise ModelBackendUnavailableError(self.base_url, self.model_id) from ex
             data = sorted(r.json()["data"], key=lambda d: d["index"])
             out += [d["embedding"] for d in data]
         if out and len(out[0]) != self.dimensions:

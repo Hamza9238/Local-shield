@@ -17,14 +17,17 @@ Commands:
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import secrets
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+import httpx
 import typer
 
 from localshield.auth.apikey import generate_api_key
@@ -33,16 +36,25 @@ from localshield.config.loader import AppSettings, ConfigError, load_config, loa
 from localshield.config.schemas import DevLocalProviderConfig
 from localshield.databases.catalog import SchemaCatalog
 from localshield.databases.registry import DatabaseRegistry
+from localshield.harness.hitl import is_weak_or_placeholder_secret
 from localshield.models.factory import ModelFactory
 from localshield.models.weights import validate_weights
 from localshield.rag.factory import build_rag_stack
 from localshield.rag.types import DocACL
+from localshield.security.policy_updater import (
+    extract_policy_updates,
+    extract_text_from_upload,
+    merge_policies,
+    write_policies_yaml,
+)
 
 app = typer.Typer(name="shield", help="LocalShield Enterprise Local LLM Security Harness CLI", no_args_is_help=True)
 db_app = typer.Typer(help="Non-invasive database connector commands", no_args_is_help=True)
 api_key_app = typer.Typer(help="Service-to-service API key utilities", no_args_is_help=True)
+policy_app = typer.Typer(help="Policy-as-code management & document auto-updater", no_args_is_help=True)
 app.add_typer(db_app, name="db")
 app.add_typer(api_key_app, name="api-key")
+app.add_typer(policy_app, name="policy")
 
 
 @app.callback()
@@ -61,26 +73,50 @@ def _load(config_dir: Path, app_env: str | None = None) -> Any:
         raise typer.Exit(code=1) from e
 
 
+def _find_starter_root() -> Path | None:
+    """Locate bundled starter config/examples inside installed wheel or editable repo root."""
+    pkg_dir = Path(__file__).resolve().parent
+    for candidate in (pkg_dir / "_starter", pkg_dir.parent.parent):
+        if (candidate / "config" / "models.yaml").is_file():
+            return candidate
+    return None
+
+
 @app.command("init")
 def cmd_init(
     env_file: Path = typer.Option(Path(".env"), help="Target .env file"),
     seed_demo_db: bool = typer.Option(True, help="Seed examples/sample_company_db/company.db"),
+    copy_starter: bool = typer.Option(True, help="Copy starter config/ and examples/ if missing"),
 ) -> None:
-    """Initialise local development environment (.env secret + optional demo database)."""
+    """Initialise local development environment (.env secrets, starter config, and demo DB)."""
     Path(".localshield").mkdir(parents=True, exist_ok=True)
+
+    # Copy bundled starter config/, examples/, and plugins/ when running outside the repo (e.g. pipx/wheel install)
+    if copy_starter:
+        starter = _find_starter_root()
+        if starter is not None:
+            for folder in ("config", "examples", "plugins"):
+                src_dir = starter / folder
+                dst_dir = Path(folder)
+                if src_dir.is_dir() and not dst_dir.exists():
+                    shutil.copytree(src_dir, dst_dir)
+                    typer.secho(f"Copied starter {folder}/", fg=typer.colors.GREEN)
+
     if not env_file.exists():
         dev_secret = secrets.token_urlsafe(32)
-        pii_salt = secrets.token_hex(16)
+        pii_salt = secrets.token_hex(32)
+        hitl_secret = secrets.token_hex(32)
         env_file.write_text(
             f"APP_ENV=development\n"
             f"LOCALSHIELD_DEV_JWT_SECRET={dev_secret}\n"
             f"LOCALSHIELD_PII_HASH_SALT={pii_salt}\n"
+            f"LOCALSHIELD_HITL_HMAC_SECRET={hitl_secret}\n"
             f"COMPANY_DEMO_DB_URL=sqlite:///examples/sample_company_db/company.db\n"
             f"VECTOR_BACKEND=memory\n"
             f"OLLAMA_BASE_URL=http://localhost:11434\n",
             encoding="utf-8",
         )
-        typer.secho(f"Created {env_file}", fg=typer.colors.GREEN)
+        typer.secho(f"Created {env_file} (VECTOR_BACKEND=memory, unique dev/PII/HITL secrets)", fg=typer.colors.GREEN)
     else:
         typer.echo(f"{env_file} already exists — leaving untouched.")
 
@@ -89,6 +125,102 @@ def cmd_init(
         if seed_script.is_file():
             subprocess.run([sys.executable, str(seed_script)], check=True)  # noqa: S603
             typer.secho("Seeded demo company database.", fg=typer.colors.GREEN)
+
+    typer.echo("")
+    typer.secho("Next steps:", fg=typer.colors.CYAN, bold=True)
+    typer.echo("  1. Instant no-GPU demo:  shield serve --demo   (then open http://localhost:8000)")
+    typer.echo("  2. Or with local Ollama: shield serve          (run `shield doctor` to verify models)")
+    typer.echo("  3. Mint a dev JWT:       shield dev-token --user eng_alice --roles engineer --department Engineering")
+
+
+@app.command("doctor")
+def cmd_doctor(
+    config_dir: Path = typer.Option(Path("config"), help="Path to config directory"),
+    env_file: Path = typer.Option(Path(".env"), help="Path to .env file"),
+) -> None:
+    """Diagnose Python, .env secrets, config, vector backend extras, and local model reachability."""
+    issues = 0
+
+    def ok(msg: str) -> None:
+        typer.secho(f"[OK]   {msg}", fg=typer.colors.GREEN)
+
+    def warn(msg: str, fix: str) -> None:
+        nonlocal issues
+        issues += 1
+        typer.secho(f"[WARN] {msg}", fg=typer.colors.YELLOW)
+        typer.echo(f"       Fix: {fix}")
+
+    # 1. Python version
+    ok(f"Python {sys.version.split()[0]}")
+
+    # 2. .env and secrets
+    if env_file.is_file():
+        ok(f"{env_file} found")
+    else:
+        warn(f"{env_file} missing", "Run `shield init` to generate .env with secure random secrets.")
+
+    for sec_name in ("LOCALSHIELD_HITL_HMAC_SECRET", "LOCALSHIELD_PII_HASH_SALT"):
+        val = os.environ.get(sec_name, "")
+        if is_weak_or_placeholder_secret(val):
+            warn(f"{sec_name} is missing, short (<32 chars), or a placeholder", f"Set a 64-char random hex value for {sec_name} in .env (or run `shield init`).")
+        else:
+            ok(f"{sec_name} configured")
+
+    # 3. Config validation
+    cfg = None
+    try:
+        cfg = load_config(config_dir)
+        ok(f"config/{config_dir.name} valid ({len(cfg.models.models)} models, {len(cfg.databases.databases)} DBs, {len(cfg.roles.roles)} roles)")
+    except ConfigError as e:
+        warn(f"Config validation failed: {e}", "Fix the YAML error above or run `shield init` to copy starter configs.")
+
+    # 4. Vector backend + optional extra
+    backend = (cfg.rag.vector_store.backend if cfg else os.environ.get("VECTOR_BACKEND", "memory")).lower()
+    pkg_map = {"qdrant": ("qdrant_client", "qdrant"), "chroma": ("chromadb", "chroma"), "pgvector": ("psycopg", "postgres")}
+    if backend == "memory":
+        ok("VECTOR_BACKEND=memory (zero extra dependencies)")
+    elif backend in pkg_map:
+        mod, extra = pkg_map[backend]
+        if importlib.util.find_spec(mod) is not None:
+            ok(f"VECTOR_BACKEND={backend} (package '{mod}' installed)")
+        else:
+            warn(
+                f"VECTOR_BACKEND={backend} but '{mod}' is not installed",
+                f"Run `pip install 'localshield[{extra}]'` or set `VECTOR_BACKEND=memory` in .env.",
+            )
+
+    # 5. Optional Presidio check
+    if importlib.util.find_spec("presidio_analyzer") is not None:
+        ok("Microsoft Presidio installed (NER PII detection active)")
+    else:
+        typer.secho("[INFO] Presidio not installed — using built-in regex PII fallback. For production: pip install 'localshield[presidio]' && python -m spacy download en_core_web_sm", fg=typer.colors.CYAN)
+
+    # 6. Local Ollama reachability & pulled models
+    ollama_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
+    try:
+        resp = httpx.get(f"{ollama_url}/api/tags", timeout=2.0)
+        if resp.status_code == 200:
+            pulled = {m.get("name", "") for m in resp.json().get("models", [])}
+            ok(f"Ollama reachable at {ollama_url} ({len(pulled)} model(s) pulled)")
+            if cfg:
+                missing = [
+                    m.model_id for m in cfg.models.models.values()
+                    if m.engine == "ollama" and m.model_id not in pulled and f"{m.model_id}:latest" not in pulled
+                ]
+                if missing:
+                    warn(
+                        f"Configured Ollama model(s) not pulled: {', '.join(missing)}",
+                        f"Run `ollama pull {' '.join(missing)}` (or use `config/models.small.yaml` / `shield serve --demo`).",
+                    )
+        else:
+            warn(f"Ollama returned HTTP {resp.status_code} at {ollama_url}", "Check Ollama status or run `shield serve --demo`.")
+    except Exception:  # noqa: BLE001
+        warn(f"Ollama not reachable at {ollama_url}", "Start Ollama (`ollama serve`), or run `shield serve --demo` for instant no-model demo mode.")
+
+    if issues:
+        typer.echo(f"\nDoctor finished with {issues} warning(s).")
+        raise typer.Exit(code=1)
+    typer.secho("\nAll checks passed!", fg=typer.colors.GREEN)
 
 
 @app.command("validate-config")
@@ -314,17 +446,102 @@ def cmd_api_key_generate() -> None:
     typer.echo(json.dumps({"api_key": key, "key_sha256": digest}, indent=2))
 
 
+@policy_app.command("update-from-doc")
+def cmd_policy_update_from_doc(
+    document: Path = typer.Argument(..., help="Company policy document (PDF, DOCX, MD, TXT, YAML)"),
+    config_dir: Path = typer.Option(Path("config"), help="Path to config directory"),
+    apply: bool = typer.Option(False, "--apply", help="Write validated updates to config/policies.yaml (default: dry-run preview)"),
+    offline: bool = typer.Option(False, "--offline", help="Skip LLM call and use deterministic parser only"),
+) -> None:
+    """Read a company policy document and propose (or --apply) updates to config/policies.yaml."""
+    if not document.is_file():
+        typer.secho(f"File not found: {document}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    cfg = _load(config_dir)
+    text_content = extract_text_from_upload(document.read_bytes(), document.name)
+    models = None if offline else ModelFactory(cfg.models)
+
+    async def run() -> None:
+        try:
+            llm = models.chat("chat_default") if models is not None else None
+            proposal, mode = await extract_policy_updates(text_content, cfg.policies, llm=llm)
+            merged, changes = merge_policies(cfg.policies, proposal)
+        finally:
+            if models is not None:
+                await models.aclose()
+
+        typer.secho(f"[{mode}] {proposal.summary}", fg=typer.colors.CYAN)
+        if not changes:
+            typer.echo("No policy changes detected.")
+            return
+        for ch in changes:
+            typer.echo(f"  - {ch}")
+        if apply:
+            backup = write_policies_yaml(config_dir / "policies.yaml", merged)
+            typer.secho(f"Applied {len(changes)} change(s) to {config_dir / 'policies.yaml'} (backup: {backup})", fg=typer.colors.GREEN)
+        else:
+            typer.secho("Dry-run preview only. Re-run with --apply to write changes.", fg=typer.colors.YELLOW)
+
+    asyncio.run(run())
+
+
 @app.command("serve")
 def cmd_serve(
     host: str = typer.Option("0.0.0.0", help="Bind host"),  # noqa: S104
     port: int = typer.Option(8000, help="Bind port"),
     reload: bool = typer.Option(False, help="Enable uvicorn auto-reload"),
+    demo: bool = typer.Option(False, "--demo", help="Run in no-GPU demo mode (mock LLM + hashing embedder + memory store)"),
 ) -> None:
-    """Start the LocalShield FastAPI gateway."""
+    """Start the LocalShield FastAPI gateway and air-gapped Web UI."""
     import uvicorn
 
-    _ = AppSettings()  # load .env if present
+    if demo:
+        os.environ["LOCALSHIELD_DEMO_MODE"] = "true"
+        os.environ["VECTOR_BACKEND"] = "memory"
+    settings = AppSettings()  # load .env if present
+    # Preflight check vector store extras so missing optional packages print a clean message instead of a traceback
+    if not demo:
+        try:
+            cfg = load_config(settings.localshield_config_dir, app_env=settings.app_env)
+            from localshield.rag.factory import build_vector_store
+
+            _vs = build_vector_store(cfg, data_dir=settings.localshield_data_dir)
+            del _vs
+        except (ConfigError, RuntimeError) as e:
+            typer.secho(f"Startup check failed: {e}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from e
+
+    typer.secho(
+        f"Starting LocalShield {'(DEMO MODE — no Ollama required) ' if demo else ''}at http://{host}:{port}/",
+        fg=typer.colors.GREEN,
+    )
     uvicorn.run("localshield.api.app:get_asgi_app", host=host, port=port, factory=True, reload=reload)
+
+
+@app.command("quickstart")
+def cmd_quickstart(
+    demo: bool = typer.Option(True, "--demo/--live", help="Use instant no-model demo mode (default) or live Ollama"),
+    port: int = typer.Option(8000, help="Bind port"),
+) -> None:
+    """One-command setup: init -> validate -> introspect -> print dev token -> serve."""
+    cmd_init(env_file=Path(".env"), seed_demo_db=True, copy_starter=True)
+    load_dotenv_file(Path(".env"))
+    if demo:
+        os.environ["LOCALSHIELD_DEMO_MODE"] = "true"
+        os.environ["VECTOR_BACKEND"] = "memory"
+    cfg = _load(Path("config"))
+    dev_cfg = next((p for p in cfg.auth.providers if isinstance(p, DevLocalProviderConfig)), None)
+    if dev_cfg and os.environ.get(dev_cfg.secret_env):
+        tok = issue_dev_token(
+            dev_cfg,
+            os.environ[dev_cfg.secret_env],
+            user_id="eng_alice",
+            roles=["engineer"],
+            department="Engineering",
+            tenant_id="default",
+        )
+        typer.secho(f"\nSample Engineer JWT (or use the Web UI Demo User picker):\n{tok}\n", fg=typer.colors.CYAN)
+    cmd_serve(host="127.0.0.1", port=port, reload=False, demo=demo)
 
 
 if __name__ == "__main__":

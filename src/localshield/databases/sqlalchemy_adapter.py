@@ -52,7 +52,9 @@ class SQLAlchemyAdapter(BaseDatabaseAdapter):
         kwargs: dict[str, Any] = {"pool_pre_ping": True}
         if d == "duckdb":
             kwargs["connect_args"] = {"read_only": True}
-        elif d != "sqlite":
+        elif d == "sqlite":
+            kwargs["connect_args"] = {"timeout": float(self.cfg.query_timeout_seconds)}
+        else:
             kwargs["pool_size"] = self.cfg.pool_size
             kwargs["max_overflow"] = 0
         engine = sa.create_engine(self._url, **kwargs)
@@ -62,7 +64,7 @@ class SQLAlchemyAdapter(BaseDatabaseAdapter):
                 dbapi_conn.execute("PRAGMA query_only = ON")
                 deadline = {"t": 0.0}
                 self._deadlines[id(dbapi_conn)] = deadline
-                dbapi_conn.set_progress_handler(lambda: 1 if deadline["t"] and time.monotonic() > deadline["t"] else 0, 10_000)
+                dbapi_conn.set_progress_handler(lambda: 1 if deadline["t"] and time.monotonic() > deadline["t"] else 0, 1_000)
         return engine
 
     def _session_guards(self, conn: Connection, user: UserContext, roles: list[str]) -> None:
@@ -118,6 +120,10 @@ class SQLAlchemyAdapter(BaseDatabaseAdapter):
                     cols = list(res.keys())
                     raw = res.fetchmany(max_rows + 1)
                 finally:
+                    if self.cfg.dialect == "sqlite":
+                        dl = self._deadlines.get(id(conn.connection.dbapi_connection))
+                        if dl is not None:
+                            dl["t"] = 0.0
                     trans.rollback()  # never commit: read-only by construction
         except sa.exc.OperationalError as e:
             msg = str(e.orig) if e.orig else str(e)

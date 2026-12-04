@@ -15,6 +15,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 from typing import Any
@@ -23,6 +24,18 @@ from localshield.audit.repository import ApprovalRecord, AuditRepository
 from localshield.auth.base import ForbiddenError, UserContext
 from localshield.config.schemas import AppConfig
 from localshield.security.policy_engine import HITLRequirement
+
+log = logging.getLogger("localshield.hitl")
+
+_PLACEHOLDER_MARKERS = ("replace-with", "change_me", "changeme", "example-secret")
+
+
+def is_weak_or_placeholder_secret(value: str | None) -> bool:
+    """Return True if a secret is missing, shorter than 32 chars, or still a template placeholder."""
+    if not value or len(value.strip()) < 32:
+        return True
+    low = value.strip().lower()
+    return any(m in low for m in _PLACEHOLDER_MARKERS)
 
 
 class HITLManager:
@@ -34,10 +47,27 @@ class HITLManager:
         if signing_key is not None:
             self._key = signing_key
         else:
-            env_key = os.environ.get("LOCALSHIELD_HITL_HMAC_SECRET") or os.environ.get(
-                cfg.policies.pii.hash_salt_env
-            )
-            self._key = env_key.encode("utf-8") if env_key else secrets.token_bytes(32)
+            env_key = os.environ.get("LOCALSHIELD_HITL_HMAC_SECRET", "").strip()
+            app_env = os.environ.get("APP_ENV", "development").lower()
+            if app_env in {"production", "prod"} and is_weak_or_placeholder_secret(env_key):
+                raise RuntimeError(
+                    "LOCALSHIELD_HITL_HMAC_SECRET must be set to a random secret (>=32 chars, not a placeholder) "
+                    "when APP_ENV=production."
+                )
+            if env_key and not is_weak_or_placeholder_secret(env_key):
+                self._key = env_key.encode("utf-8")
+            else:
+                if env_key:
+                    log.warning(
+                        "LOCALSHIELD_HITL_HMAC_SECRET looks like a placeholder or is <32 chars; "
+                        "generating an ephemeral key for this process (pending approvals will not survive restart)."
+                    )
+                else:
+                    log.warning(
+                        "LOCALSHIELD_HITL_HMAC_SECRET is not set; using an ephemeral per-process signing key "
+                        "(pending approvals will not survive restarts or multi-worker setups). Run `shield init`."
+                    )
+                self._key = secrets.token_bytes(32)
 
     def _sign_context(self, thread_id: str, request_id: str, ctx_dict: dict[str, Any]) -> str:
         payload = json.dumps(

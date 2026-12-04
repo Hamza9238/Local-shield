@@ -22,19 +22,37 @@ def build_vector_store(cfg: AppConfig, data_dir: str | Path = ".localshield") ->
 
         url = os.environ.get(vs.url_env or "QDRANT_URL", "http://localhost:6333")
         api_key = os.environ.get(vs.api_key_env) if vs.api_key_env else None
-        return QdrantVectorStore(url=url, collection=vs.collection, api_key=api_key)
+        try:
+            return QdrantVectorStore(url=url, collection=vs.collection, api_key=api_key)
+        except RuntimeError as e:
+            raise RuntimeError(
+                "VECTOR_BACKEND=qdrant needs `pip install 'localshield[qdrant]'` "
+                "(or set VECTOR_BACKEND=memory in .env for local demos)."
+            ) from e
     if vs.backend == "pgvector":
         from localshield.rag.store_pgvector import PgVectorStore
 
         url = os.environ.get(vs.url_env or "LOCALSHIELD_INTERNAL_DB_URL", "")
         if not url:
             raise RuntimeError(f"pgvector requires env var '{vs.url_env or 'LOCALSHIELD_INTERNAL_DB_URL'}'")
-        return PgVectorStore(url=url, collection=vs.collection)
+        try:
+            return PgVectorStore(url=url, collection=vs.collection)
+        except RuntimeError as e:
+            raise RuntimeError(
+                "VECTOR_BACKEND=pgvector needs `pip install 'localshield[postgres]'` "
+                "(or set VECTOR_BACKEND=memory in .env for local demos)."
+            ) from e
     if vs.backend == "chroma":
         from localshield.rag.store_chroma import ChromaVectorStore
 
         path = vs.path or str(Path(data_dir) / "chroma")
-        return ChromaVectorStore(path=path, collection=vs.collection)
+        try:
+            return ChromaVectorStore(path=path, collection=vs.collection)
+        except RuntimeError as e:
+            raise RuntimeError(
+                "VECTOR_BACKEND=chroma needs `pip install 'localshield[chroma]'` "
+                "(or set VECTOR_BACKEND=memory in .env for local demos)."
+            ) from e
     raise ValueError(f"unsupported vector_store backend '{vs.backend}'")
 
 

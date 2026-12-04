@@ -25,7 +25,12 @@ from localshield.harness.db_subgraph import QueryProposal, build_database_subgra
 from localshield.harness.grounding import lexical_groundedness
 from localshield.harness.hitl import HITLManager
 from localshield.harness.state import HarnessState, is_doom_loop, make_tool_signature
-from localshield.models.client import LLMError, StructuredOutputError, estimate_tokens
+from localshield.models.client import (
+    LLMError,
+    ModelBackendUnavailableError,
+    StructuredOutputError,
+    estimate_tokens,
+)
 from localshield.models.factory import ModelFactory
 from localshield.rag.retriever import HybridRetriever
 from localshield.rag.types import ACLFilter, EmbeddingMismatchError
@@ -384,6 +389,8 @@ def build_nodes(deps: HarnessDeps) -> dict[str, Any]:
                 retries=1,
             )
             tokens += usage.total_tokens
+        except ModelBackendUnavailableError:
+            raise
         except (LLMError, StructuredOutputError) as e:
             log.warning("router fallback due to model error: %s", e)
             decision = RouteDecision(route="rag" if rag_ok else "direct")
@@ -658,6 +665,8 @@ def build_nodes(deps: HarnessDeps) -> dict[str, Any]:
                 "model_used": entry.model_id,
                 "reasoning_trace": res.reasoning,
             }
+        except ModelBackendUnavailableError:
+            raise
         except LLMError as e:
             return {
                 "draft_response": f"The local language model is currently unavailable ({e}).",

@@ -5,10 +5,13 @@
 # `internal_net` (`internal: true` -> ZERO outbound internet egress). Only the
 # gateway attaches to `edge_net` to accept authenticated requests.
 #
-# Usage examples:
-#   docker compose -f docker/compose.yaml --profile ollama --profile qdrant up -d
-#   docker compose -f docker/compose.yaml --profile vllm --profile pgvector up -d
-#   docker compose -f docker/compose.yaml --profile llamacpp --profile qdrant --profile langfuse up -d
+# Usage examples (always pass --env-file .env from the repository root):
+#   Local no-GPU demo (dev auth + demo model, zero Ollama download):
+#     docker compose --env-file .env -f docker/compose.yaml --profile demo up --build
+#   Production stack (uses config/auth.prod.yaml — set real secrets in .env first!):
+#     docker compose --env-file .env -f docker/compose.yaml --profile ollama --profile qdrant up -d
+#     docker compose --env-file .env -f docker/compose.yaml --profile vllm --profile pgvector up -d
+#     docker compose --env-file .env -f docker/compose.yaml --profile llamacpp --profile qdrant --profile langfuse up -d
 # =============================================================================
 
 networks:
@@ -50,11 +53,36 @@ services:
       OLLAMA_BASE_URL: "http://ollama:11434"
     volumes:
       - ../config:/app/config:ro
+      - ../config/auth.prod.yaml:/app/config/auth.yaml:ro
       - ../plugins:/app/plugins:ro
       - localshield_data:/var/lib/localshield
     depends_on:
       internal-postgres:
         condition: service_healthy
+    networks: [internal_net, edge_net]
+
+  # ---- Local Demo Profile (zero-GPU, dev_local + Demo User picker) ----------
+  gateway-demo:
+    profiles: ["demo"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.gateway
+    image: localshield/gateway:latest
+    ports:
+      - "${LOCALSHIELD_PORT:-8000}:8000"
+    environment:
+      APP_ENV: "development"
+      LOCALSHIELD_DEMO_MODE: "true"
+      VECTOR_BACKEND: "memory"
+      LOCALSHIELD_DEV_JWT_SECRET: "${LOCALSHIELD_DEV_JWT_SECRET:-demo-dev-jwt-secret-localshield-32chars}"
+      LOCALSHIELD_PII_HASH_SALT: "${LOCALSHIELD_PII_HASH_SALT:-demo-pii-hash-salt-localshield-32chars-01}"
+      LOCALSHIELD_HITL_HMAC_SECRET: "${LOCALSHIELD_HITL_HMAC_SECRET:-demo-hitl-hmac-secret-localshield-32chars}"
+      COMPANY_DEMO_DB_URL: "sqlite:///examples/sample_company_db/company.db"
+    volumes:
+      - ../config:/app/config:ro
+      - ../plugins:/app/plugins:ro
+      - ../examples:/app/examples:ro
+      - localshield_data:/var/lib/localshield
     networks: [internal_net, edge_net]
 
   # ---- Internal PostgreSQL (audit_logs + LangGraph checkpoints + pgvector) --

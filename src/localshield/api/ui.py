@@ -35,7 +35,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
   button.secondary { background: var(--surface-2); border-color: var(--border); color: var(--text); }
   button.danger { background: var(--danger); border-color: var(--danger); }
   button.ok { background: #1f8b4c; border-color: #1f8b4c; }
-  nav { display: flex; gap: 6px; padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--border); }
+  nav { display: flex; gap: 6px; padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
   nav button { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 6px 14px; }
   nav button.active { background: var(--surface-2); border-color: var(--border); color: var(--text); }
   main { flex: 1; overflow: hidden; display: flex; flex-direction: column; padding: 16px 20px; max-width: 1080px; width: 100%; margin: 0 auto; }
@@ -53,8 +53,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
   .composer textarea { flex: 1; min-height: 52px; max-height: 140px; resize: vertical; }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  code { background: #0d1320; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+  code, pre { background: #0d1320; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+  pre { padding: 10px; overflow-x: auto; margin: 4px 0; border: 1px solid var(--border); white-space: pre-wrap; }
   .muted { color: var(--muted); font-size: 13px; }
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
@@ -62,13 +64,17 @@ WEB_UI_HTML = """<!DOCTYPE html>
   <div class="brand">
     <span>LocalShield</span>
     <span class="pill">Air-Gapped Local Console</span>
+    <span id="demoPill" class="pill hidden">Demo Mode</span>
   </div>
   <div class="auth-bar">
+    <select id="demoUserSelect" class="hidden" title="Switch demo user (dev mode only)">
+      <option value="">Pick Demo User...</option>
+    </select>
     <select id="authMode" title="Authentication header">
       <option value="bearer">Bearer Token</option>
       <option value="apikey">X-API-Key</option>
     </select>
-    <input id="tokenInput" type="password" placeholder="Paste token or API key" style="width: 240px;" />
+    <input id="tokenInput" type="password" placeholder="Paste token (shield dev-token ...)" style="width: 220px;" />
     <button class="secondary" id="saveTokenBtn">Apply</button>
     <span id="healthBadge" class="badge">checking...</span>
   </div>
@@ -77,11 +83,12 @@ WEB_UI_HTML = """<!DOCTYPE html>
   <button class="active" data-tab="chat">Chat</button>
   <button data-tab="approvals">HITL Approvals</button>
   <button data-tab="docs">Private Documents</button>
+  <button data-tab="policies">Policy Updater (Admin)</button>
 </nav>
 <main>
   <section id="tab-chat" class="panel active">
     <div id="messages">
-      <div class="msg assistant">Welcome to LocalShield. Paste your Bearer token (from <code>shield auth token ...</code>) or API key above, then ask a question across your permitted documents and databases.</div>
+      <div class="msg assistant">Welcome to LocalShield. Pick a Demo User above (in dev mode) or paste a Bearer token from <code>shield dev-token --user eng_alice --roles engineer --department Engineering</code>, then ask a question across your permitted documents and databases.</div>
     </div>
     <div class="row" style="justify-content: space-between;">
       <label class="muted"><input type="checkbox" id="streamToggle" checked /> Stream SSE stages</label>
@@ -120,6 +127,23 @@ WEB_UI_HTML = """<!DOCTYPE html>
       <div id="uploadStatus" class="muted"></div>
     </div>
   </section>
+
+  <section id="tab-policies" class="panel" style="overflow-y:auto;">
+    <div class="card">
+      <strong>Auto-Update Company Policies from Any Document (Admin Only)</strong>
+      <div class="muted">Upload a company policy file (PDF, DOCX, Markdown, TXT, YAML) or paste policy text below. LocalShield reads the document, extracts blocked topics, regex rules, disclaimers, and PII entities, validates them, and hot-reloads <code>config/policies.yaml</code> with a backup.</div>
+      <div class="row">
+        <input id="policyFile" type="file" />
+      </div>
+      <textarea id="policyText" rows="5" placeholder="Or paste new/updated company policy text here (e.g. 'Do not discuss unannounced acquisitions. Block secret pattern `ACME-SEC-[0-9]{6}`. Mandatory disclaimer: Internal use only.')"></textarea>
+      <div class="row">
+        <button class="secondary" id="previewPolicyBtn">Preview Policy Changes</button>
+        <button class="ok" id="applyPolicyBtn">Apply to Live Policies</button>
+        <span id="policyStatus" class="muted"></span>
+      </div>
+      <pre id="policyPreview" class="hidden"></pre>
+    </div>
+  </section>
 </main>
 <script>
 (function () {
@@ -151,6 +175,42 @@ WEB_UI_HTML = """<!DOCTYPE html>
     }
   }
   checkHealth();
+
+  // Load dev-only Demo User picker when available (disabled in production)
+  async function loadDemoUsers() {
+    try {
+      const r = await fetch("/api/v1/dev/demo-users");
+      if (!r.ok) return;
+      const d = await r.json();
+      if (!d.enabled || !d.users || !d.users.length) return;
+      if (d.demo_mode) $("demoPill").classList.remove("hidden");
+      const sel = $("demoUserSelect");
+      for (const u of d.users) {
+        const opt = document.createElement("option");
+        opt.value = u.user_id;
+        opt.textContent = u.label;
+        sel.appendChild(opt);
+      }
+      sel.classList.remove("hidden");
+      sel.onchange = async () => {
+        if (!sel.value) return;
+        const tr = await fetch("/api/v1/dev/demo-token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ user_id: sel.value }),
+        });
+        if (tr.ok) {
+          const td = await tr.json();
+          $("authMode").value = "bearer";
+          $("tokenInput").value = td.token;
+          sessionStorage.setItem("ls_token", td.token);
+          sessionStorage.setItem("ls_mode", "bearer");
+          addMessage("assistant", "Switched active demo identity to: " + td.label);
+        }
+      };
+    } catch { /* ignore in production */ }
+  }
+  loadDemoUsers();
 
   document.querySelectorAll("nav button").forEach((btn) => {
     btn.onclick = () => {
@@ -190,12 +250,12 @@ WEB_UI_HTML = """<!DOCTYPE html>
     };
     if (data.status) addBadge("status: " + data.status, data.status === "ok" ? "ok" : "warn");
     if (data.route) addBadge("route: " + data.route);
-    if (data.model_used) addBadge("model: " + data.model_used);
-    if (data.grounded === false) addBadge("ungrounded", "warn");
+    if (typeof data.latency_ms === "number" && data.latency_ms > 0) addBadge(data.latency_ms + " ms");
+    if (typeof data.tokens_used === "number" && data.tokens_used > 0) addBadge(data.tokens_used + " tok");
     frag.appendChild(row);
-    if (data.sql_executed) {
+    if (data.validated_sql) {
       const sqlLine = document.createElement("div");
-      sqlLine.textContent = "SQL: " + data.sql_executed;
+      sqlLine.textContent = "Validated SQL: " + data.validated_sql;
       frag.appendChild(sqlLine);
     }
     if (data.citations && data.citations.length) {
@@ -208,9 +268,9 @@ WEB_UI_HTML = """<!DOCTYPE html>
       pv.textContent = "Policy notices: " + data.policy_violations.map((v) => v.rule + (v.detail ? " (" + v.detail + ")" : "")).join("; ");
       frag.appendChild(pv);
     }
-    if (data.approval_id) {
+    if (data.status === "awaiting_approval" && data.thread_id) {
       const ap = document.createElement("div");
-      ap.textContent = "Paused for HITL approval — thread_id: " + data.approval_id;
+      ap.textContent = "Paused for HITL approval — thread_id: " + data.thread_id;
       frag.appendChild(ap);
     }
     return frag;
@@ -250,7 +310,13 @@ WEB_UI_HTML = """<!DOCTYPE html>
               const data = JSON.parse(ln.slice(5).trim());
               if (evtName === "stage") body.textContent = "Stage: " + (data.node || "processing") + "...";
               else if (evtName === "error") body.textContent = "Error: " + (data.error || "stream failed");
-              else if (evtName === "final") {
+              else if (evtName === "hitl_pending") {
+                body.textContent = "Action paused for Human-in-the-Loop approval (thread_id: " + (data.thread_id || "") + "). Open the HITL Approvals tab as an approver.";
+                const m = document.createElement("div");
+                m.className = "meta";
+                m.appendChild(renderMeta(Object.assign({ status: "awaiting_approval" }, data)));
+                box.appendChild(m);
+              } else if (evtName === "final") {
                 body.textContent = data.response || "(empty response)";
                 const m = document.createElement("div");
                 m.className = "meta";
@@ -304,6 +370,27 @@ WEB_UI_HTML = """<!DOCTYPE html>
         const reason = document.createElement("div");
         reason.className = "muted";
         reason.textContent = "Reason: " + item.reason + " | Approver roles: " + (item.approver_roles || []).join(", ");
+        card.appendChild(title);
+        card.appendChild(reason);
+
+        const summary = item.action_summary || {};
+        const detailParts = [];
+        if (summary.database) detailParts.push("Database: " + summary.database);
+        if (summary.tables && summary.tables.length) detailParts.push("Tables: " + summary.tables.join(", "));
+        if (summary.tool) detailParts.push("Tool: " + summary.tool);
+        if (detailParts.length) {
+          const metaLine = document.createElement("div");
+          metaLine.className = "muted";
+          metaLine.textContent = detailParts.join(" | ");
+          card.appendChild(metaLine);
+        }
+        const sqlText = summary.sql || summary.validated_sql || summary.query;
+        if (sqlText) {
+          const pre = document.createElement("pre");
+          pre.textContent = typeof sqlText === "string" ? sqlText : JSON.stringify(sqlText, null, 2);
+          card.appendChild(pre);
+        }
+
         const actions = document.createElement("div");
         actions.className = "row";
         const approveBtn = document.createElement("button");
@@ -316,8 +403,6 @@ WEB_UI_HTML = """<!DOCTYPE html>
         rejectBtn.onclick = () => decideApproval(item.thread_id, false);
         actions.appendChild(approveBtn);
         actions.appendChild(rejectBtn);
-        card.appendChild(title);
-        card.appendChild(reason);
         card.appendChild(actions);
         $("approvalsList").appendChild(card);
       }
@@ -355,6 +440,32 @@ WEB_UI_HTML = """<!DOCTYPE html>
       $("uploadStatus").textContent = "Upload failed: " + err;
     }
   };
+
+  async function submitPolicyUpdate(apply) {
+    const file = $("policyFile").files[0];
+    const text = $("policyText").value.trim();
+    if (!file && !text) { $("policyStatus").textContent = "Upload a policy file or paste policy text first."; return; }
+    const fd = new FormData();
+    if (file) fd.append("file", file);
+    if (text) fd.append("policy_text", text);
+    fd.append("apply", apply ? "true" : "false");
+    $("policyStatus").textContent = apply ? "Applying policy update..." : "Analyzing policy document...";
+    try {
+      const r = await fetch("/api/v1/admin/policies/from-document", { method: "POST", headers: authHeaders(), body: fd });
+      const d = await r.json();
+      if (!r.ok) {
+        $("policyStatus").textContent = "Error " + r.status + ": " + (d.detail || JSON.stringify(d));
+        return;
+      }
+      $("policyStatus").textContent = (d.applied ? "APPLIED" : "PREVIEW") + " (" + d.extractor + "): " + d.summary;
+      $("policyPreview").textContent = JSON.stringify({ changes: d.changes, proposal: d.proposal, backup_path: d.backup_path }, null, 2);
+      $("policyPreview").classList.remove("hidden");
+    } catch (err) {
+      $("policyStatus").textContent = "Policy update failed: " + err;
+    }
+  }
+  $("previewPolicyBtn").onclick = () => submitPolicyUpdate(false);
+  $("applyPolicyBtn").onclick = () => submitPolicyUpdate(true);
 })();
 </script>
 </body>

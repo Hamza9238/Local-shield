@@ -143,6 +143,18 @@ def load_config(config_dir: str | Path, *, app_env: str | None = None) -> AppCon
         for p in cfg.auth.providers:
             if p.type == "dev_local":
                 raise ConfigError("auth provider 'dev_local' is forbidden when APP_ENV=production")
+        for secret_env in ("LOCALSHIELD_HITL_HMAC_SECRET", cfg.policies.pii.hash_salt_env):
+            val = os.environ.get(secret_env, "").strip()
+            low = val.lower()
+            if (
+                not val
+                or len(val) < 32
+                or any(m in low for m in ("replace-with", "change_me", "changeme", "example-secret"))
+            ):
+                raise ConfigError(
+                    f"'{secret_env}' must be set to a random secret (>=32 chars, not a template placeholder) "
+                    f"when APP_ENV=production"
+                )
     return cfg
 
 

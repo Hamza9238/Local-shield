@@ -66,3 +66,12 @@ class HealthResponse(BaseModel):
     models: list[str]
     databases: dict[str, bool]
     vector_backend: str
+
+
+class PolicyUpdateResponse(BaseModel):
+    applied: bool
+    extractor: str
+    summary: str
+    changes: list[str] = Field(default_factory=list)
+    proposal: dict[str, Any] = Field(default_factory=dict)
+    backup_path: str | None = None

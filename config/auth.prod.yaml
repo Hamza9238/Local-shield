@@ -1,0 +1,50 @@
+# =============================================================================
+# auth.prod.yaml — Production-ready authentication (no dev_local)
+# =============================================================================
+# Passes `APP_ENV=production shield validate-config` out of the box.
+# Replace the placeholder API key hash using `shield api-key generate`, and
+# uncomment `oidc_jwt` (Keycloak/Okta/Entra ID) or `ldap_ad` for SSO.
+# =============================================================================
+
+providers:
+  - type: api_key
+    name: services
+    header: X-API-Key
+    keys:
+      - name: bootstrap-admin
+        # Generate a real key with `shield api-key generate` and replace this SHA-256 hash.
+        key_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        profile:
+          user_id: svc-admin
+          roles: [admin]
+          department: Security
+          tenant_id: default
+
+  # ---- OIDC / JWT (Keycloak, Okta, Auth0, Microsoft Entra ID) ----------------
+  # - type: oidc_jwt
+  #   name: corp_sso
+  #   issuer: "https://sso.corp.internal/realms/company"
+  #   jwks_url: "https://sso.corp.internal/realms/company/protocol/openid-connect/certs"
+  #   audience: localshield
+  #   algorithms: [RS256]
+  #   user_id_claim: sub
+  #   email_claim: email
+  #   roles_claim: realm_access.roles
+  #   department_claim: department
+  #   tenant_claim: tenant_id
+  #   default_tenant: default
+
+  # ---- LDAP / Active Directory (Authorization: Basic ...) --------------------
+  # - type: ldap_ad
+  #   name: corp_ad
+  #   server_uri: "ldaps://ad.corp.internal"
+  #   use_ssl: true
+  #   tls_validate: true
+  #   ca_certs_file: /etc/ssl/certs/corp-ca.pem
+  #   bind_dn_env: LDAP_BIND_DN
+  #   bind_password_env: LDAP_BIND_PASSWORD
+  #   user_search_base: "OU=Users,DC=corp,DC=internal"
+  #   user_filter: "(sAMAccountName={username})"
+  #   group_role_map:
+  #     "CN=HR,OU=Groups,DC=corp,DC=internal": hr
+  #     "CN=Engineering,OU=Groups,DC=corp,DC=internal": engineer

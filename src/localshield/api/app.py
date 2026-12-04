@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -33,12 +35,22 @@ from localshield.api.schemas import (
     ChatResponse,
     DocumentUploadResponse,
     HealthResponse,
+    PolicyUpdateResponse,
 )
 from localshield.api.ui import WEB_UI_HTML
 from localshield.auth.base import AuthError, ForbiddenError, UserContext
+from localshield.auth.dev import issue_dev_token
 from localshield.config.loader import AppSettings
+from localshield.config.schemas import DevLocalProviderConfig
+from localshield.models.client import ModelBackendUnavailableError
 from localshield.rag.loaders import LoaderError
 from localshield.rag.types import DocACL
+from localshield.security.policy_updater import (
+    extract_policy_updates,
+    extract_text_from_upload,
+    merge_policies,
+    write_policies_yaml,
+)
 
 log = logging.getLogger("localshield.api")
 
@@ -159,6 +171,8 @@ def create_app(
         assert c.runtime is not None
         try:
             res = await c.runtime.chat(body.query, user, session_id=body.session_id)
+        except ModelBackendUnavailableError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from e
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         except PermissionError as e:
@@ -177,6 +191,8 @@ def create_app(
             try:
                 async for evt in c.runtime.astream_chat(body.query, user, session_id=body.session_id):  # type: ignore[union-attr]
                     yield f"event: {evt['event']}\ndata: {json.dumps(evt['data'], default=str)}\n\n"
+            except ModelBackendUnavailableError as e:
+                yield f"event: error\ndata: {json.dumps({'error': str(e), 'status': 503})}\n\n"
             except (ValueError, PermissionError) as e:
                 yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
             except Exception:  # noqa: BLE001
@@ -309,6 +325,108 @@ def create_app(
         except ValueError as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
         return ChatResponse(**res.__dict__)
+
+    # ---- Dev-only Demo User Picker (strictly disabled in production) -------
+    _DEMO_USERS: list[dict[str, Any]] = [
+        {"user_id": "eng_alice", "label": "Alice (Engineer · Engineering)", "roles": ["engineer"], "department": "Engineering"},
+        {"user_id": "hr_carol", "label": "Carol (HR · Human Resources)", "roles": ["hr"], "department": "HR"},
+        {"user_id": "admin_zoe", "label": "Zoe (Admin · Executive)", "roles": ["admin"], "department": "Executive"},
+    ]
+
+    def _dev_provider(c: AppContainer) -> DevLocalProviderConfig | None:
+        if c.settings.is_production:
+            return None
+        return next((p for p in c.cfg.auth.providers if isinstance(p, DevLocalProviderConfig)), None)
+
+    @app.get("/api/v1/dev/demo-users", include_in_schema=False)
+    async def list_demo_users(c: AppContainer = Depends(get_container)) -> dict[str, Any]:
+        if _dev_provider(c) is None:
+            return {"enabled": False, "demo_mode": False, "users": []}
+        return {"enabled": True, "demo_mode": c.demo_mode, "users": _DEMO_USERS}
+
+    @app.post("/api/v1/dev/demo-token", include_in_schema=False)
+    async def mint_demo_user_token(
+        payload: dict[str, str],
+        c: AppContainer = Depends(get_container),
+    ) -> dict[str, str]:
+        dev_cfg = _dev_provider(c)
+        if dev_cfg is None:
+            raise HTTPException(status_code=403, detail="Demo user tokens are disabled in production.")
+        uid = payload.get("user_id", "")
+        profile = next((u for u in _DEMO_USERS if u["user_id"] == uid), None)
+        if profile is None:
+            raise HTTPException(status_code=404, detail=f"Unknown demo user '{uid}'.")
+        secret = os.environ.get(dev_cfg.secret_env, "")
+        if len(secret) < 16:
+            raise HTTPException(status_code=500, detail=f"{dev_cfg.secret_env} is not configured.")
+        tok = issue_dev_token(
+            dev_cfg,
+            secret,
+            user_id=profile["user_id"],
+            roles=profile["roles"],
+            department=profile["department"],
+            tenant_id="default",
+            ttl_seconds=14400,
+        )
+        return {"token": tok, "user_id": profile["user_id"], "label": profile["label"]}
+
+    # ---- Admin Policy Document Auto-Updater --------------------------------
+    @app.post("/api/v1/admin/policies/from-document", response_model=PolicyUpdateResponse)
+    async def update_policies_from_document(
+        file: UploadFile | None = File(None),
+        policy_text: str | None = Form(None),
+        apply: bool = Form(False),
+        user: UserContext = Depends(get_current_user),
+        c: AppContainer = Depends(get_container),
+    ) -> PolicyUpdateResponse:
+        eff = c.cfg.roles.resolve(list(user.roles))
+        if "admin" not in eff.roles:
+            raise HTTPException(status_code=403, detail="Admin role required to update company policies.")
+
+        text_content = ""
+        if file is not None and file.filename:
+            data = await _read_upload_bounded(file, c.cfg.rag.ingestion.max_upload_mb)
+            try:
+                text_content = extract_text_from_upload(data, file.filename)
+            except (LoaderError, ValueError) as e:
+                raise HTTPException(status_code=400, detail=str(e)) from e
+        elif policy_text and policy_text.strip():
+            text_content = policy_text.strip()
+        else:
+            raise HTTPException(status_code=400, detail="Provide either a policy document file or policy_text.")
+
+        try:
+            llm = c.models.chat("chat_default")
+        except Exception:  # noqa: BLE001
+            llm = None
+
+        try:
+            proposal, extractor = await extract_policy_updates(text_content, c.cfg.policies, llm=llm)
+            merged, changes = merge_policies(c.cfg.policies, proposal)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"Invalid policy update: {e}") from e
+
+        backup_path: str | None = None
+        if apply and changes:
+            if c.cfg_manager:
+                cfg_dir = c.cfg_manager.config_dir
+            else:
+                cfg_dir = Path(c.settings.localshield_config_dir)
+                if not cfg_dir.is_absolute():
+                    cfg_dir = c.base_dir / cfg_dir
+            policies_path = cfg_dir / "policies.yaml"
+            if policies_path.parent.is_dir():
+                backup_path = str(write_policies_yaml(policies_path, merged))
+            c.reload_policies(merged)
+
+        return PolicyUpdateResponse(
+            applied=bool(apply and changes),
+            extractor=extractor,
+            summary=proposal.summary,
+            changes=changes,
+            proposal=proposal.model_dump(mode="json"),
+            backup_path=backup_path,
+        )
 
     # ---- Admin Audit Log ---------------------------------------------------
     @app.get("/api/v1/admin/audit")

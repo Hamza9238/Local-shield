@@ -37,7 +37,68 @@
 
 ---
 
-## 1. Architecture Overview
+## 1. Quickstart (2-Minute No-GPU Demo or Full Local Ollama)
+
+### Option A — Instant No-GPU Demo (Zero Model Downloads)
+
+Try RBAC document isolation, `sqlglot` AST row/column rewriting, PII vaulting, HITL approvals, and the **Policy Document Auto-Updater** in under 2 minutes with nothing else installed:
+
+```bash
+pip install -e ".[dev,docs]"
+shield quickstart --demo          # runs init, seeds demo DB, prints a token & starts http://127.0.0.1:8000/
+# Or step-by-step:
+# shield init && shield serve --demo
+```
+
+Open **http://127.0.0.1:8000/** in your browser and pick a user from the **Demo User** dropdown (`Alice · Engineer`, `Carol · HR`, or `Zoe · Admin`).
+
+### Option B — Full Local Ollama Setup
+
+```bash
+pip install -e ".[dev,docs]"
+# Production PII NER & neural prompt-injection classifier (recommended default for production):
+# pip install -e ".[dev,docs,presidio,onnx]" && python -m spacy download en_core_web_sm
+
+shield init                       # creates .env (VECTOR_BACKEND=memory + unique JWT/PII/HITL secrets) & seeds company.db
+shield doctor                     # verifies Python, secrets, config, vector extras, and Ollama models
+shield validate-config
+shield db introspect
+
+# Pull models (or copy config/models.small.yaml -> config/models.yaml for a single 7B model ~5 GB)
+ollama pull llama3.1:8b qwen2.5-coder:7b llama3.2:3b nomic-embed-text
+shield ingest examples/sample_docs
+shield serve --port 8000
+```
+
+### Option C — Docker Compose (Demo or Production)
+
+Always pass `--env-file .env` from the repository root so root `.env` variables (including `INTERNAL_DB_PASSWORD`, `LOCALSHIELD_PII_HASH_SALT`, and `LOCALSHIELD_HITL_HMAC_SECRET`) are loaded into Compose:
+
+```bash
+# Instant no-GPU Docker demo (dev_local + Demo User picker):
+docker compose --env-file .env -f docker/compose.yaml --profile demo up --build
+
+# Production air-gapped stack (mounts config/auth.prod.yaml with api_key/OIDC — set real secrets in .env first!):
+docker compose --env-file .env -f docker/compose.yaml --profile ollama --profile qdrant up -d
+```
+
+### Auto-Updating Company Policies from Any Document
+
+Admins can update or add company policies simply by providing a policy document (PDF, DOCX, Markdown, TXT, YAML, or pasted text). LocalShield reads the document with the local model (or deterministic parser offline), extracts blocked topics, regex secret rules, mandatory disclaimers, and PII entities, validates the merged `policies.yaml` with Pydantic v2, backs up the previous file (`policies.yaml.bak`), and hot-reloads policies live with zero restart:
+
+- **Web UI**: Open the **Policy Updater (Admin)** tab at `http://localhost:8000/`, upload a file or paste policy text, click **Preview Policy Changes**, then **Apply to Live Policies**.
+- **CLI**: `shield policy update-from-doc path/to/new_policy.pdf` (dry-run preview) or `shield policy update-from-doc path/to/new_policy.pdf --apply`.
+- **HTTP API**: `POST /api/v1/admin/policies/from-document` (admin role required; multipart `file` or form `policy_text`, `apply=true|false`).
+
+> **Operational Notes for Production:**
+> - **PII Engine**: Install `localshield[presidio]` + `python -m spacy download en_core_web_sm` (bundled in `docker/Dockerfile.gateway`) for full open-domain NER; the built-in regex engine is a zero-dependency fallback.
+> - **Prompt-Injection Classifier**: Default `action` is `block`. For neural classification, install `localshield[onnx]`, export a local Prompt-Guard / DeBERTa-injection ONNX model + `tokenizer.json`, and set `injection.classifier: onnx` in `config/policies.yaml`.
+> - **Multi-Worker Rate Limits**: The built-in sliding-window rate limiter (`requests_per_minute`) is **per-process**. Running *N* Uvicorn workers multiplies the effective per-minute quota by *N*; enforce global multi-worker rate limits at your reverse proxy / API gateway (Nginx, Envoy, Kong) or Redis.
+> - **Dedicated Secrets**: `APP_ENV=production` refuses to boot if `LOCALSHIELD_HITL_HMAC_SECRET` or `LOCALSHIELD_PII_HASH_SALT` is missing, shorter than 32 characters, or still a template placeholder (`replace-with…` / `change_me`).
+
+---
+
+## 2. Architecture Overview
 
 ```mermaid
 flowchart TD

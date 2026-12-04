@@ -29,6 +29,20 @@ class LLMError(Exception):
     """Model endpoint failure (network, timeout, bad response)."""
 
 
+class ModelBackendUnavailableError(LLMError):
+    """Raised when the configured local model/embedding HTTP backend cannot be reached."""
+
+    def __init__(self, base_url: str, model_name: str, detail: str | None = None) -> None:
+        self.base_url = base_url
+        self.model_name = model_name
+        msg = (
+            detail
+            or f"Model backend {base_url} unreachable (model '{model_name}'). "
+            f"Is Ollama/vLLM running? (Or start with 'shield serve --demo' for no-model demo mode.)"
+        )
+        super().__init__(msg)
+
+
 class StructuredOutputError(LLMError):
     """Model could not produce schema-valid output after retries."""
 
@@ -153,6 +167,8 @@ class LLMClient:
             r.raise_for_status()
             data = r.json()
             choice = data["choices"][0]["message"]
+        except (httpx.ConnectError, httpx.ConnectTimeout) as ex:
+            raise ModelBackendUnavailableError(e.base_url, self.name) from ex
         except httpx.TimeoutException as ex:
             raise LLMError(f"model '{self.name}' timed out after {e.timeout_seconds}s") from ex
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as ex:

@@ -44,9 +44,15 @@ WEB_UI_HTML = """<!DOCTYPE html>
     --radius-xl: 20px;
     --radius-lg: 14px;
     --radius-md: 10px;
+    --liquid-highlight: rgba(255, 255, 255, 0.22);
+    --liquid-sheen: rgba(255, 255, 255, 0.09);
+    --liquid-edge: rgba(255, 255, 255, 0.24);
   }
   [data-theme="light"] {
     color-scheme: light;
+    --liquid-highlight: rgba(255, 255, 255, 0.85);
+    --liquid-sheen: rgba(255, 255, 255, 0.55);
+    --liquid-edge: rgba(255, 255, 255, 0.92);
     --bg: #f5f5f7;
     --bg-mesh-1: rgba(0, 113, 227, 0.10);
     --bg-mesh-2: rgba(124, 58, 237, 0.08);
@@ -90,8 +96,52 @@ WEB_UI_HTML = """<!DOCTYPE html>
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    transition: background 0.45s var(--ease-smooth), color 0.3s var(--ease-smooth);
+    position: relative;
   }
+
+  /* ---- Left-to-Right Theme Wipe (View Transition + Fallback Sweep) ---- */
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  ::view-transition-new(root) {
+    animation: themeSweepLR 0.68s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  @keyframes themeSweepLR {
+    from { clip-path: inset(0 100% 0 0); }
+    to   { clip-path: inset(0 0 0 0); }
+  }
+  .theme-wipe-edge {
+    position: fixed; inset: 0; pointer-events: none; z-index: 9999; opacity: 0;
+    background: linear-gradient(90deg, transparent 0%, rgba(10, 132, 255, 0.22) 48%, rgba(255, 255, 255, 0.55) 50%, transparent 56%);
+    transform: translateX(-100%);
+  }
+  .theme-wipe-edge.sweeping {
+    opacity: 1;
+    animation: edgeGlintLR 0.68s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  @keyframes edgeGlintLR {
+    0%   { transform: translateX(-60%); opacity: 0.9; }
+    85%  { opacity: 0.75; }
+    100% { transform: translateX(110%); opacity: 0; }
+  }
+
+  /* ---- Ambient Liquid Orbs behind Frosted Glass ---- */
+  .liquid-orbs { position: fixed; inset: 0; pointer-events: none; z-index: 0; overflow: hidden; }
+  .orb {
+    position: absolute; border-radius: 50%; filter: blur(70px); opacity: 0.45;
+    animation: orbFloat 18s ease-in-out infinite alternate;
+  }
+  .orb-1 { width: 420px; height: 420px; top: -120px; left: -80px; background: radial-gradient(circle, rgba(10, 132, 255, 0.42), transparent 70%); }
+  .orb-2 { width: 380px; height: 380px; top: 10%; right: -100px; background: radial-gradient(circle, rgba(139, 92, 246, 0.38), transparent 70%); animation-delay: -6s; }
+  .orb-3 { width: 340px; height: 340px; bottom: -110px; left: 38%; background: radial-gradient(circle, rgba(48, 209, 88, 0.28), transparent 70%); animation-delay: -11s; }
+  @keyframes orbFloat {
+    0%   { transform: translate(0, 0) scale(1); }
+    50%  { transform: translate(32px, 22px) scale(1.08); }
+    100% { transform: translate(-24px, 36px) scale(0.95); }
+  }
+  header, .nav-wrap, main { position: relative; z-index: 2; }
 
   /* ---- Frosted Header ---- */
   header {
@@ -191,25 +241,40 @@ WEB_UI_HTML = """<!DOCTYPE html>
     to { opacity: 1; transform: translateY(0) scale(1); }
   }
   .card {
-    background: var(--glass);
-    backdrop-filter: saturate(170%) blur(22px);
-    -webkit-backdrop-filter: saturate(170%) blur(22px);
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(155deg, var(--liquid-sheen), var(--glass) 48%, var(--glass));
+    backdrop-filter: saturate(200%) blur(28px);
+    -webkit-backdrop-filter: saturate(200%) blur(28px);
     border: 1px solid var(--border);
+    border-top-color: var(--liquid-edge);
     border-radius: var(--radius-xl);
     padding: 18px 20px;
-    box-shadow: var(--shadow-sm);
+    box-shadow: var(--shadow-sm), 0 1px 0 var(--liquid-highlight) inset;
     display: flex; flex-direction: column; gap: 10px;
-    transition: transform 0.32s var(--ease-spring), border-color 0.25s var(--ease-smooth), box-shadow 0.32s var(--ease-spring);
+    transition: transform 0.34s var(--ease-spring), border-color 0.25s var(--ease-smooth), box-shadow 0.34s var(--ease-spring);
   }
-  .card:hover { border-color: var(--border-strong); }
+  .card::before {
+    content: "";
+    position: absolute; inset: 0; pointer-events: none; opacity: 0;
+    background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 50%), var(--liquid-highlight), transparent 65%);
+    transition: opacity 0.35s var(--ease-smooth);
+  }
+  .card:hover::before { opacity: 0.7; }
+  .card:hover { border-color: var(--border-strong); transform: translateY(-2px); box-shadow: var(--shadow-lg), 0 1px 0 var(--liquid-highlight) inset; }
+  .card > * { position: relative; z-index: 1; }
   .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; }
   .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
   .hero {
+    position: relative; overflow: hidden;
     display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap;
     padding: 22px 24px;
-    background: linear-gradient(135deg, var(--glass-strong), var(--glass));
-    border: 1px solid var(--border-strong); border-radius: var(--radius-xl);
-    box-shadow: var(--shadow-lg);
+    background: linear-gradient(135deg, var(--liquid-sheen), var(--glass-strong) 45%, var(--glass));
+    backdrop-filter: saturate(210%) blur(32px);
+    -webkit-backdrop-filter: saturate(210%) blur(32px);
+    border: 1px solid var(--border-strong); border-top-color: var(--liquid-edge);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-lg), 0 1px 0 var(--liquid-highlight) inset;
   }
   h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.028em; }
   h3 { margin: 0; font-size: 15px; font-weight: 620; letter-spacing: -0.015em; }
@@ -219,9 +284,17 @@ WEB_UI_HTML = """<!DOCTYPE html>
   .kpi-val { font-size: 30px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; }
   .kpi-label { font-size: 12px; color: var(--muted); font-weight: 550; text-transform: uppercase; letter-spacing: 0.04em; }
 
-  /* ---- SVG Ring & Chart Animations ---- */
-  .ring-wrap { position: relative; width: 88px; height: 88px; flex-shrink: 0; }
-  .ring-wrap svg { transform: rotate(-90deg); width: 88px; height: 88px; }
+  /* ---- SVG Ring & Interactive Chart Animations ---- */
+  .ring-wrap { position: relative; width: 92px; height: 92px; flex-shrink: 0; cursor: pointer; transition: transform 0.38s var(--ease-spring); }
+  .ring-wrap:hover { transform: scale(1.06); }
+  .ring-wrap:active { transform: scale(0.95); }
+  .ring-wrap.pulse { animation: ringPop 0.65s var(--ease-spring); }
+  @keyframes ringPop {
+    0% { transform: scale(1); }
+    40% { transform: scale(1.12); filter: drop-shadow(0 0 18px rgba(10, 132, 255, 0.55)); }
+    100% { transform: scale(1); }
+  }
+  .ring-wrap svg { transform: rotate(-90deg); width: 92px; height: 92px; }
   .ring-bg { fill: none; stroke: var(--border-strong); stroke-width: 7; }
   .ring-fg {
     fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round;
@@ -231,18 +304,47 @@ WEB_UI_HTML = """<!DOCTYPE html>
     position: absolute; inset: 0; display: grid; place-items: center;
     font-size: 17px; font-weight: 700; letter-spacing: -0.02em;
   }
-  .bar-chart { display: flex; align-items: flex-end; gap: 6px; height: 110px; padding-top: 8px; }
+  .bar-chart { display: flex; align-items: flex-end; gap: 6px; height: 122px; padding: 10px 4px 4px; }
   .bar {
-    flex: 1; min-width: 8px; border-radius: 6px 6px 2px 2px;
-    background: linear-gradient(180deg, var(--accent), rgba(10, 132, 255, 0.35));
+    position: relative; flex: 1; min-width: 10px; border-radius: 8px 8px 3px 3px; cursor: pointer;
+    background: linear-gradient(180deg, #38a0ff, rgba(10, 132, 255, 0.35));
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.35) inset;
     transform-origin: bottom;
     animation: barGrow 0.65s var(--ease-spring) both;
-    transition: filter 0.2s;
+    transition: transform 0.34s var(--ease-spring), filter 0.25s, opacity 0.25s, box-shadow 0.3s;
   }
-  .bar.blocked { background: linear-gradient(180deg, var(--danger), rgba(255, 69, 58, 0.35)); }
-  .bar.pending { background: linear-gradient(180deg, var(--warn), rgba(255, 214, 10, 0.35)); }
-  .bar:hover { filter: brightness(1.25); }
+  .bar.blocked { background: linear-gradient(180deg, #ff5c52, rgba(255, 69, 58, 0.35)); }
+  .bar.pending { background: linear-gradient(180deg, #ffd60a, rgba(255, 214, 10, 0.35)); }
+  .bar:hover { filter: brightness(1.18); transform: scaleY(1.06) translateY(-2px); }
+  .bar-chart.has-selection .bar:not(.selected) { opacity: 0.42; }
+  .bar.selected {
+    transform: scaleY(1.09) scaleX(1.08) translateY(-4px);
+    box-shadow: 0 0 0 2px var(--liquid-edge), 0 10px 24px rgba(10, 132, 255, 0.45);
+    animation: barSelectPop 0.45s var(--ease-spring);
+  }
+  @keyframes barSelectPop {
+    0%   { transform: scaleY(0.92) scaleX(0.96); }
+    50%  { transform: scaleY(1.14) scaleX(1.12) translateY(-6px); }
+    100% { transform: scaleY(1.09) scaleX(1.08) translateY(-4px); }
+  }
   @keyframes barGrow { from { transform: scaleY(0.05); opacity: 0.3; } to { transform: scaleY(1); opacity: 1; } }
+  .chart-detail {
+    margin-top: 8px; padding: 12px 14px; border-radius: var(--radius-lg);
+    background: linear-gradient(135deg, var(--liquid-sheen), var(--surface));
+    border: 1px solid var(--border-strong); border-top-color: var(--liquid-edge);
+    backdrop-filter: blur(18px);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    animation: detailSlide 0.38s var(--ease-spring) both;
+  }
+  @keyframes detailSlide {
+    from { opacity: 0; transform: translateY(8px) scale(0.98); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .route-pill { cursor: pointer; transition: transform 0.25s var(--ease-spring), box-shadow 0.25s; }
+  .route-pill:hover { transform: translateY(-2px) scale(1.04); }
+  .route-pill:active { transform: scale(0.95); }
+  .route-pill.active { background: var(--accent); color: #fff; border-color: transparent; box-shadow: 0 6px 18px rgba(10, 132, 255, 0.35); }
+  tr.row-highlight td { background: var(--accent-soft); transition: background 0.35s var(--ease-smooth); }
 
   /* ---- Checklist & Status Dots ---- */
   .step-item {
@@ -326,6 +428,12 @@ WEB_UI_HTML = """<!DOCTYPE html>
 </style>
 </head>
 <body>
+<div id="themeWipeEdge" class="theme-wipe-edge"></div>
+<div class="liquid-orbs" aria-hidden="true">
+  <div class="orb orb-1"></div>
+  <div class="orb orb-2"></div>
+  <div class="orb orb-3"></div>
+</div>
 <div id="toast" class="toast"></div>
 
 <header>
@@ -445,12 +553,13 @@ WEB_UI_HTML = """<!DOCTYPE html>
     </div>
     <div class="grid-2">
       <div class="card">
-        <div class="between"><h3>Recent Request Latency</h3><span class="muted">Blue = OK · Red = Blocked · Amber = HITL</span></div>
+        <div class="between"><h3>Recent Request Latency (click any bar)</h3><span class="muted">Blue = OK · Red = Blocked · Amber = HITL</span></div>
         <div id="latencyBars" class="bar-chart"></div>
+        <div id="chartDetail" class="chart-detail hidden"></div>
       </div>
       <div class="card">
-        <h3>Route Breakdown</h3>
-        <div id="routeBreakdown" class="muted">Sign in as Admin and click Refresh Metrics to load live breakdown.</div>
+        <h3>Route Breakdown (click to filter)</h3>
+        <div id="routeBreakdown" class="row muted">Sign in as Admin and click Refresh Metrics to load live breakdown.</div>
       </div>
     </div>
     <div class="card">
@@ -596,15 +705,49 @@ WEB_UI_HTML = """<!DOCTYPE html>
     return $("authMode").value === "apikey" ? { "X-API-Key": tok } : { "Authorization": "Bearer " + tok };
   };
 
-  // Theme toggle
+  // Theme toggle with left-to-right View Transition wipe + liquid glint sweep
   const savedTheme = localStorage.getItem("ls_theme") || "dark";
   document.documentElement.setAttribute("data-theme", savedTheme);
   $("themeBtn").onclick = () => {
     const cur = document.documentElement.getAttribute("data-theme");
     const next = cur === "dark" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", next);
-    localStorage.setItem("ls_theme", next);
+    const applyTheme = () => {
+      document.documentElement.setAttribute("data-theme", next);
+      localStorage.setItem("ls_theme", next);
+    };
+    const edge = $("themeWipeEdge");
+    edge.classList.remove("sweeping");
+    void edge.offsetWidth;
+    edge.classList.add("sweeping");
+    if (typeof document.startViewTransition === "function") {
+      document.startViewTransition(applyTheme);
+    } else {
+      applyTheme();
+    }
   };
+
+  // Liquid Glass pointer-tracking specular sheen across cards
+  document.addEventListener("pointermove", (e) => {
+    const card = e.target && e.target.closest ? e.target.closest(".card, .hero") : null;
+    if (!card) return;
+    const rect = card.getBoundingClientRect();
+    card.style.setProperty("--mx", (e.clientX - rect.left) + "px");
+    card.style.setProperty("--my", (e.clientY - rect.top) + "px");
+  }, { passive: true });
+
+  // Interactive Setup Readiness Ring click animation
+  let lastSetupPct = 25;
+  const ringWrap = document.querySelector(".ring-wrap");
+  if (ringWrap) {
+    ringWrap.onclick = () => {
+      ringWrap.classList.remove("pulse");
+      void ringWrap.offsetWidth;
+      ringWrap.classList.add("pulse");
+      $("setupRing").style.strokeDashoffset = "226.2";
+      requestAnimationFrame(() => requestAnimationFrame(() => updateRing(lastSetupPct)));
+      showToast("Readiness: " + lastSetupPct + "%");
+    };
+  }
 
   // Sliding segmented control pill
   const navBtns = Array.from(document.querySelectorAll("#mainNav button"));
@@ -733,7 +876,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
       animateValue($("kpiLatency"), u.avg_latency_ms || 0, " ms");
       animateValue($("kpiBlocked"), (u.blocked_requests || 0) + (u.awaiting_approval || 0));
 
-      // Route breakdown
+      // Route breakdown (clickable filter pills with spring animation)
       const rb = $("routeBreakdown");
       rb.textContent = "";
       const entries = Object.entries(u.routes || {});
@@ -742,15 +885,29 @@ WEB_UI_HTML = """<!DOCTYPE html>
       } else {
         for (const [route, cnt] of entries) {
           const pill = document.createElement("span");
-          pill.className = "badge";
+          pill.className = "badge route-pill";
           pill.textContent = route + ": " + cnt;
+          pill.onclick = () => {
+            const already = pill.classList.contains("active");
+            rb.querySelectorAll(".route-pill").forEach((p) => p.classList.remove("active"));
+            if (already) {
+              $("auditFilter").value = "";
+            } else {
+              pill.classList.add("active");
+              $("auditFilter").value = route;
+            }
+            renderAuditTable(lastAuditRows);
+          };
           rb.appendChild(pill);
         }
       }
 
-      // Latency bar chart
+      // Interactive Latency bar chart (click any bar for spring pop + detail drawer + table highlight)
       const bars = $("latencyBars");
+      const detail = $("chartDetail");
       bars.textContent = "";
+      bars.classList.remove("has-selection");
+      detail.classList.add("hidden");
       const recent = (d.recent || []).slice().reverse();
       const maxLat = Math.max(50, ...recent.map((x) => x.latency_ms || 0));
       if (!recent.length) {
@@ -759,27 +916,50 @@ WEB_UI_HTML = """<!DOCTYPE html>
         recent.forEach((row, idx) => {
           const b = document.createElement("div");
           b.className = "bar" + (row.status === "blocked" ? " blocked" : (row.status === "awaiting_approval" ? " pending" : ""));
-          b.style.height = Math.max(10, Math.round(((row.latency_ms || 10) / maxLat) * 100)) + "%";
-          b.style.animationDelay = (idx * 22) + "ms";
+          b.style.height = Math.max(12, Math.round(((row.latency_ms || 10) / maxLat) * 100)) + "%";
+          b.style.animationDelay = (idx * 24) + "ms";
           b.title = (row.user_id || "") + " · " + (row.route || "") + " · " + (row.latency_ms || 0) + " ms (" + row.status + ")";
+          b.onclick = () => {
+            const wasSelected = b.classList.contains("selected");
+            bars.querySelectorAll(".bar").forEach((el) => el.classList.remove("selected"));
+            if (wasSelected) {
+              bars.classList.remove("has-selection");
+              detail.classList.add("hidden");
+              renderAuditTable(lastAuditRows, null);
+              return;
+            }
+            b.classList.add("selected");
+            bars.classList.add("has-selection");
+            detail.textContent = "";
+            const info = document.createElement("div");
+            info.textContent = (row.user_id || "unknown") + " · route: " + (row.route || "direct") + " · " + (row.latency_ms || 0) + " ms · " + (row.tokens_used || 0) + " tokens";
+            const st = document.createElement("span");
+            st.className = "badge " + (row.status === "ok" ? "ok" : "warn");
+            st.textContent = (row.status || "ok") + " · " + (row.ts || "");
+            detail.appendChild(info);
+            detail.appendChild(st);
+            detail.classList.remove("hidden");
+            renderAuditTable(lastAuditRows, row.ts || null);
+          };
           bars.appendChild(b);
         });
       }
 
       lastAuditRows = d.recent || [];
-      renderAuditTable(lastAuditRows);
+      renderAuditTable(lastAuditRows, null);
     } catch (err) {
       $("monitorStatus").textContent = "Failed: " + err;
     }
   }
 
   function updateRing(pct) {
+    lastSetupPct = pct;
     const circ = 226.2;
     $("setupRing").style.strokeDashoffset = String(circ - (circ * Math.min(100, pct)) / 100);
     $("setupPct").textContent = pct + "%";
   }
 
-  function renderAuditTable(rows) {
+  function renderAuditTable(rows, highlightTs) {
     const tbody = $("auditTableBody");
     tbody.textContent = "";
     const q = ($("auditFilter").value || "").trim().toLowerCase();
@@ -792,6 +972,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
     }
     for (const r of filtered) {
       const tr = document.createElement("tr");
+      if (highlightTs && r.ts === highlightTs) tr.className = "row-highlight";
       [r.ts || "", r.user_id || "", r.route || "", r.status || "", String(r.tokens_used || 0), (r.latency_ms || 0) + " ms"].forEach((val) => {
         const td = document.createElement("td");
         td.textContent = val;
@@ -800,7 +981,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
       tbody.appendChild(tr);
     }
   }
-  $("auditFilter").oninput = () => renderAuditTable(lastAuditRows);
+  $("auditFilter").oninput = () => renderAuditTable(lastAuditRows, null);
   $("refreshSetupBtn").onclick = loadOverview;
   $("refreshMonitorBtn").onclick = loadOverview;
 

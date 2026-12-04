@@ -10,28 +10,35 @@ WEB_UI_HTML = """<!DOCTYPE html>
 <title>LocalShield — Enterprise Local LLM Console</title>
 <style>
   :root {
+    color-scheme: dark;
     --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
     --bg: #05070d;
     --bg-mesh-1: rgba(56, 132, 255, 0.16);
     --bg-mesh-2: rgba(139, 92, 246, 0.13);
     --bg-mesh-3: rgba(16, 185, 129, 0.08);
-    --glass: rgba(18, 22, 33, 0.72);
-    --glass-strong: rgba(24, 30, 44, 0.88);
-    --surface: rgba(255, 255, 255, 0.04);
-    --surface-hover: rgba(255, 255, 255, 0.075);
-    --border: rgba(255, 255, 255, 0.09);
-    --border-strong: rgba(255, 255, 255, 0.16);
+    --glass: rgba(18, 22, 33, 0.82);
+    --glass-strong: rgba(24, 30, 44, 0.94);
+    --surface: rgba(255, 255, 255, 0.055);
+    --surface-hover: rgba(255, 255, 255, 0.10);
+    --input-bg: #111623;
+    --code-bg: #0c101b;
+    --border: rgba(255, 255, 255, 0.11);
+    --border-strong: rgba(255, 255, 255, 0.20);
     --text: #f5f7fb;
-    --muted: #98a2b3;
+    --muted: #b8c2d4;
     --accent: #0a84ff;
-    --accent-soft: rgba(10, 132, 255, 0.16);
-    --ok: #30d158;
-    --ok-soft: rgba(48, 209, 88, 0.14);
-    --warn: #ffd60a;
-    --warn-soft: rgba(255, 214, 10, 0.14);
-    --danger: #ff453a;
-    --danger-soft: rgba(255, 69, 58, 0.14);
+    --accent-text: #64b5ff;
+    --accent-soft: rgba(10, 132, 255, 0.18);
+    --ok: #1f9d4c;
+    --ok-text: #4ade80;
+    --ok-soft: rgba(48, 209, 88, 0.16);
+    --warn: #d97706;
+    --warn-text: #fde047;
+    --warn-soft: rgba(255, 214, 10, 0.16);
+    --danger: #e03131;
+    --danger-text: #ff7b72;
+    --danger-soft: rgba(255, 69, 58, 0.16);
     --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
     --shadow-sm: 0 8px 24px rgba(0, 0, 0, 0.25);
     --radius-xl: 20px;
@@ -39,25 +46,32 @@ WEB_UI_HTML = """<!DOCTYPE html>
     --radius-md: 10px;
   }
   [data-theme="light"] {
+    color-scheme: light;
     --bg: #f5f5f7;
     --bg-mesh-1: rgba(0, 113, 227, 0.10);
     --bg-mesh-2: rgba(124, 58, 237, 0.08);
     --bg-mesh-3: rgba(16, 185, 129, 0.06);
-    --glass: rgba(255, 255, 255, 0.76);
-    --glass-strong: rgba(255, 255, 255, 0.92);
-    --surface: rgba(0, 0, 0, 0.03);
-    --surface-hover: rgba(0, 0, 0, 0.055);
-    --border: rgba(0, 0, 0, 0.08);
-    --border-strong: rgba(0, 0, 0, 0.15);
-    --text: #1d1d1f;
-    --muted: #6e6e73;
+    --glass: rgba(255, 255, 255, 0.84);
+    --glass-strong: rgba(255, 255, 255, 0.96);
+    --surface: rgba(0, 0, 0, 0.04);
+    --surface-hover: rgba(0, 0, 0, 0.075);
+    --input-bg: #ffffff;
+    --code-bg: #e9edf4;
+    --border: rgba(0, 0, 0, 0.10);
+    --border-strong: rgba(0, 0, 0, 0.18);
+    --text: #141416;
+    --muted: #4b5563;
     --accent: #0071e3;
+    --accent-text: #005bb5;
     --accent-soft: rgba(0, 113, 227, 0.12);
-    --ok: #248a3d;
-    --ok-soft: rgba(36, 138, 61, 0.12);
-    --warn: #b25000;
-    --warn-soft: rgba(255, 159, 10, 0.14);
-    --danger: #d70015;
+    --ok: #1b7f3b;
+    --ok-text: #166534;
+    --ok-soft: rgba(36, 138, 61, 0.13);
+    --warn: #b45309;
+    --warn-text: #92400e;
+    --warn-soft: rgba(255, 159, 10, 0.16);
+    --danger: #c92a2a;
+    --danger-text: #b91c1c;
     --danger-soft: rgba(215, 0, 21, 0.12);
     --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.08), 0 1px 0 rgba(255, 255, 255, 0.9) inset;
     --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.05);
@@ -101,12 +115,12 @@ WEB_UI_HTML = """<!DOCTYPE html>
   .pill {
     font-size: 11px; font-weight: 600; letter-spacing: 0.01em;
     padding: 3px 9px; border-radius: 999px;
-    background: var(--accent-soft); color: var(--accent);
-    border: 1px solid rgba(10, 132, 255, 0.22);
+    background: var(--accent-soft); color: var(--accent-text);
+    border: 1px solid rgba(10, 132, 255, 0.26);
   }
-  .pill.ok { background: var(--ok-soft); color: var(--ok); border-color: rgba(48, 209, 88, 0.25); }
-  .pill.warn { background: var(--warn-soft); color: var(--warn); border-color: rgba(255, 214, 10, 0.28); }
-  .pill.danger { background: var(--danger-soft); color: var(--danger); border-color: rgba(255, 69, 58, 0.28); }
+  .pill.ok { background: var(--ok-soft); color: var(--ok-text); border-color: rgba(48, 209, 88, 0.30); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn-text); border-color: rgba(255, 214, 10, 0.30); }
+  .pill.danger { background: var(--danger-soft); color: var(--danger-text); border-color: rgba(255, 69, 58, 0.30); }
   .auth-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
   /* ---- Inputs & Buttons with Spring Micro-Interaction ---- */
@@ -117,8 +131,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
                 border-color 0.22s var(--ease-smooth), box-shadow 0.22s var(--ease-smooth);
   }
   input, select, textarea {
-    background: var(--surface); border: 1px solid var(--border); padding: 8px 12px; outline: none;
+    background: var(--input-bg); color: var(--text); border: 1px solid var(--border-strong); padding: 8px 12px; outline: none;
   }
+  option { background-color: var(--input-bg); color: var(--text); }
+  input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.85; }
   input:focus, select:focus, textarea:focus {
     border-color: var(--accent);
     box-shadow: 0 0 0 3.5px var(--accent-soft);
@@ -275,8 +291,8 @@ WEB_UI_HTML = """<!DOCTYPE html>
     padding: 2px 8px; border-radius: 999px; margin-right: 6px;
     background: var(--surface); border: 1px solid var(--border); color: var(--text);
   }
-  .badge.ok { border-color: rgba(48, 209, 88, 0.35); color: var(--ok); background: var(--ok-soft); }
-  .badge.warn { border-color: rgba(255, 214, 10, 0.35); color: var(--warn); background: var(--warn-soft); }
+  .badge.ok { border-color: rgba(48, 209, 88, 0.38); color: var(--ok-text); background: var(--ok-soft); }
+  .badge.warn { border-color: rgba(255, 214, 10, 0.38); color: var(--warn-text); background: var(--warn-soft); }
   .composer {
     display: flex; gap: 10px; align-items: flex-end; padding: 10px;
     background: var(--glass); border: 1px solid var(--border-strong); border-radius: 16px;
@@ -284,13 +300,12 @@ WEB_UI_HTML = """<!DOCTYPE html>
   }
   .composer textarea {
     flex: 1; min-height: 44px; max-height: 140px; resize: vertical;
-    background: transparent; border: none; box-shadow: none; padding: 6px 8px;
+    background: transparent; color: var(--text); border: none; box-shadow: none; padding: 6px 8px;
   }
   code, pre {
     font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    background: rgba(0, 0, 0, 0.28); padding: 2px 6px; border-radius: 6px; font-size: 12px;
+    background: var(--code-bg); color: var(--text); padding: 2px 6px; border-radius: 6px; font-size: 12px;
   }
-  [data-theme="light"] code, [data-theme="light"] pre { background: rgba(0, 0, 0, 0.06); }
   pre { padding: 12px; overflow-x: auto; margin: 4px 0; border: 1px solid var(--border); white-space: pre-wrap; }
 
   /* ---- Table & Toast ---- */

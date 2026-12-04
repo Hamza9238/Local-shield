@@ -9,6 +9,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY config ./config
+COPY examples ./examples
+COPY plugins ./plugins
 
 ARG EXTRAS="postgres,qdrant,docs,otel,presidio,ldap"
 ARG SPACY_MODEL="en_core_web_sm"

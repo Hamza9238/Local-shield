@@ -334,3 +334,59 @@ def test_cli_doctor_reports_status(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert "Fix:" in res.output
     assert "Python" in res.output
     _ = httpx  # keep import checked
+
+
+@pytest.mark.asyncio
+async def test_admin_overview_usage_monitor_and_database_connector_apis(
+    tmp_path: Path, app_config, demo_db_path: Path
+) -> None:
+    def simple_llm(_messages: list[dict[str, Any]], schema: type[Any] | None) -> Any:
+        if schema and schema.__name__ == "RouteDecision":
+            return {"route": "direct"}
+        return "Hello from LocalShield."
+
+    container, _ = await build_test_container(tmp_path, app_config, demo_db_path, simple_llm)
+    try:
+        app = create_app(container=container)
+        eng_tok = mint_token(app_config, user_id="eng_alice", roles=["engineer"], department="Engineering")
+        admin_tok = mint_token(app_config, user_id="admin_zoe", roles=["admin"], department="Executive")
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # Non-admin denied on overview & database admin endpoints
+            assert (await client.get("/api/v1/admin/overview", headers={"Authorization": f"Bearer {eng_tok}"})).status_code == 403
+            assert (await client.get("/api/v1/admin/databases", headers={"Authorization": f"Bearer {eng_tok}"})).status_code == 403
+
+            # Admin overview returns usage telemetry + DB health + setup status
+            ov = await client.get("/api/v1/admin/overview", headers={"Authorization": f"Bearer {admin_tok}"})
+            assert ov.status_code == 200
+            ov_data = ov.json()
+            assert "usage" in ov_data and "databases" in ov_data
+            assert any(d["name"] == "company_demo" and d["healthy"] is True for d in ov_data["databases"])
+
+            # Admin live DB list + schema introspection
+            dbs = await client.get("/api/v1/admin/databases", headers={"Authorization": f"Bearer {admin_tok}"})
+            assert dbs.status_code == 200
+            intro = await client.post(
+                "/api/v1/admin/databases/company_demo/introspect",
+                headers={"Authorization": f"Bearer {admin_tok}"},
+            )
+            assert intro.status_code == 200
+            assert intro.json()["tables"] >= 1
+
+            # Generate safe read-only database snippet (no plaintext passwords in YAML)
+            snip = await client.post(
+                "/api/v1/admin/databases/generate-snippet",
+                headers={"Authorization": f"Bearer {admin_tok}"},
+                json={
+                    "name": "erp_pg",
+                    "dialect": "postgresql",
+                    "connection_url_env": "ERP_PG_URL",
+                    "allowed_tables": "invoices, vendors",
+                    "role": "finance",
+                },
+            )
+            assert snip.status_code == 200
+            assert "read_only: true" in snip.json()["yaml_snippet"]
+            assert "ERP_PG_URL=" in snip.json()["env_line"]
+    finally:
+        await container.close()

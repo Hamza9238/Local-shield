@@ -1,141 +1,544 @@
-"""Self-contained, 100% air-gapped Web UI console for LocalShield (zero external CDN assets)."""
+"""Self-contained, 100% air-gapped Apple-inspired Web UI console for LocalShield (zero external CDN assets)."""
 
 from __future__ import annotations
 
 WEB_UI_HTML = """<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>LocalShield — Enterprise Local LLM Console</title>
 <style>
   :root {
-    --bg: #0b0f17; --surface: #121826; --surface-2: #1a2235; --border: #263149;
-    --text: #e6edf7; --muted: #93a4bd; --accent: #4f8cff; --accent-hover: #6aa0ff;
-    --ok: #2ecc71; --warn: #f1c40f; --danger: #e74c3c; --radius: 10px;
+    --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-smooth: cubic-bezier(0.4, 0, 0.2, 1);
+    --bg: #05070d;
+    --bg-mesh-1: rgba(56, 132, 255, 0.16);
+    --bg-mesh-2: rgba(139, 92, 246, 0.13);
+    --bg-mesh-3: rgba(16, 185, 129, 0.08);
+    --glass: rgba(18, 22, 33, 0.72);
+    --glass-strong: rgba(24, 30, 44, 0.88);
+    --surface: rgba(255, 255, 255, 0.04);
+    --surface-hover: rgba(255, 255, 255, 0.075);
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #f5f7fb;
+    --muted: #98a2b3;
+    --accent: #0a84ff;
+    --accent-soft: rgba(10, 132, 255, 0.16);
+    --ok: #30d158;
+    --ok-soft: rgba(48, 209, 88, 0.14);
+    --warn: #ffd60a;
+    --warn-soft: rgba(255, 214, 10, 0.14);
+    --danger: #ff453a;
+    --danger-soft: rgba(255, 69, 58, 0.14);
+    --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+    --shadow-sm: 0 8px 24px rgba(0, 0, 0, 0.25);
+    --radius-xl: 20px;
+    --radius-lg: 14px;
+    --radius-md: 10px;
+  }
+  [data-theme="light"] {
+    --bg: #f5f5f7;
+    --bg-mesh-1: rgba(0, 113, 227, 0.10);
+    --bg-mesh-2: rgba(124, 58, 237, 0.08);
+    --bg-mesh-3: rgba(16, 185, 129, 0.06);
+    --glass: rgba(255, 255, 255, 0.76);
+    --glass-strong: rgba(255, 255, 255, 0.92);
+    --surface: rgba(0, 0, 0, 0.03);
+    --surface-hover: rgba(0, 0, 0, 0.055);
+    --border: rgba(0, 0, 0, 0.08);
+    --border-strong: rgba(0, 0, 0, 0.15);
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --accent: #0071e3;
+    --accent-soft: rgba(0, 113, 227, 0.12);
+    --ok: #248a3d;
+    --ok-soft: rgba(36, 138, 61, 0.12);
+    --warn: #b25000;
+    --warn-soft: rgba(255, 159, 10, 0.14);
+    --danger: #d70015;
+    --danger-soft: rgba(215, 0, 21, 0.12);
+    --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.08), 0 1px 0 rgba(255, 255, 255, 0.9) inset;
+    --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.05);
   }
   * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
   body {
-    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background: var(--bg); color: var(--text); display: flex; flex-direction: column; height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    background:
+      radial-gradient(900px 520px at 12% -10%, var(--bg-mesh-1), transparent 60%),
+      radial-gradient(760px 480px at 88% 0%, var(--bg-mesh-2), transparent 60%),
+      radial-gradient(640px 440px at 50% 110%, var(--bg-mesh-3), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: background 0.45s var(--ease-smooth), color 0.3s var(--ease-smooth);
   }
+
+  /* ---- Frosted Header ---- */
   header {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-    padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    padding: 12px 24px;
+    background: var(--glass);
+    backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    border-bottom: 1px solid var(--border);
+    z-index: 20;
   }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
-  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #16293d; color: #7cc4ff; border: 1px solid #264a6e; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 9px;
+    background: linear-gradient(135deg, #0a84ff, #5e5ce6);
+    display: grid; place-items: center;
+    box-shadow: 0 6px 18px rgba(10, 132, 255, 0.35);
+    color: #fff; font-weight: 700; font-size: 14px;
+  }
+  .brand-title { font-weight: 650; font-size: 16px; letter-spacing: -0.02em; }
+  .pill {
+    font-size: 11px; font-weight: 600; letter-spacing: 0.01em;
+    padding: 3px 9px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent);
+    border: 1px solid rgba(10, 132, 255, 0.22);
+  }
+  .pill.ok { background: var(--ok-soft); color: var(--ok); border-color: rgba(48, 209, 88, 0.25); }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); border-color: rgba(255, 214, 10, 0.28); }
+  .pill.danger { background: var(--danger-soft); color: var(--danger); border-color: rgba(255, 69, 58, 0.28); }
   .auth-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+  /* ---- Inputs & Buttons with Spring Micro-Interaction ---- */
   input, select, textarea, button {
-    font: inherit; color: var(--text); background: var(--surface-2);
-    border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+    font: inherit; color: var(--text);
+    border-radius: var(--radius-md);
+    transition: transform 0.22s var(--ease-spring), background 0.22s var(--ease-smooth),
+                border-color 0.22s var(--ease-smooth), box-shadow 0.22s var(--ease-smooth);
   }
-  button { cursor: pointer; background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-  button:hover { background: var(--accent-hover); }
-  button.secondary { background: var(--surface-2); border-color: var(--border); color: var(--text); }
-  button.danger { background: var(--danger); border-color: var(--danger); }
-  button.ok { background: #1f8b4c; border-color: #1f8b4c; }
-  nav { display: flex; gap: 6px; padding: 10px 20px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-  nav button { background: transparent; border: 1px solid transparent; color: var(--muted); padding: 6px 14px; }
-  nav button.active { background: var(--surface-2); border-color: var(--border); color: var(--text); }
-  main { flex: 1; overflow: hidden; display: flex; flex-direction: column; padding: 16px 20px; max-width: 1080px; width: 100%; margin: 0 auto; }
-  .panel { display: none; flex: 1; flex-direction: column; overflow: hidden; gap: 12px; }
-  .panel.active { display: flex; }
-  #messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 4px; }
-  .msg { padding: 12px 14px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); white-space: pre-wrap; line-height: 1.5; }
-  .msg.user { align-self: flex-end; max-width: 80%; background: #172845; border-color: #2c4a7c; }
-  .msg.assistant { align-self: flex-start; max-width: 92%; }
-  .meta { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
-  .badge { display: inline-block; font-size: 11px; padding: 2px 7px; border-radius: 6px; margin-right: 6px; background: var(--surface-2); border: 1px solid var(--border); }
-  .badge.warn { border-color: var(--warn); color: var(--warn); }
-  .badge.ok { border-color: var(--ok); color: var(--ok); }
-  .composer { display: flex; gap: 8px; align-items: flex-end; }
-  .composer textarea { flex: 1; min-height: 52px; max-height: 140px; resize: vertical; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; display: flex; flex-direction: column; gap: 8px; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  code, pre { background: #0d1320; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
-  pre { padding: 10px; overflow-x: auto; margin: 4px 0; border: 1px solid var(--border); white-space: pre-wrap; }
-  .muted { color: var(--muted); font-size: 13px; }
+  input, select, textarea {
+    background: var(--surface); border: 1px solid var(--border); padding: 8px 12px; outline: none;
+  }
+  input:focus, select:focus, textarea:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3.5px var(--accent-soft);
+  }
+  button {
+    cursor: pointer; padding: 8px 14px; font-weight: 550; font-size: 13px;
+    background: var(--accent); border: 1px solid transparent; color: #fff;
+    box-shadow: 0 4px 14px rgba(10, 132, 255, 0.26);
+  }
+  button:hover { transform: translateY(-1px); filter: brightness(1.06); }
+  button:active { transform: scale(0.97); }
+  button.secondary {
+    background: var(--surface); border: 1px solid var(--border); color: var(--text); box-shadow: none;
+  }
+  button.secondary:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  button.ok { background: var(--ok); color: #fff; box-shadow: 0 4px 14px rgba(48, 209, 88, 0.24); }
+  button.danger { background: var(--danger); color: #fff; box-shadow: 0 4px 14px rgba(255, 69, 58, 0.24); }
+  button.ghost { background: transparent; border: none; color: var(--muted); box-shadow: none; padding: 6px 10px; }
+  button.ghost:hover { color: var(--text); background: var(--surface); }
+
+  /* ---- Apple Sliding Segmented Control Nav ---- */
+  .nav-wrap {
+    display: flex; justify-content: center; padding: 12px 20px 6px; z-index: 15;
+  }
+  .segmented {
+    position: relative; display: inline-flex; gap: 2px; padding: 4px;
+    background: var(--glass); border: 1px solid var(--border); border-radius: 14px;
+    backdrop-filter: saturate(180%) blur(20px); box-shadow: var(--shadow-sm);
+    max-width: 100%; overflow-x: auto;
+  }
+  .seg-indicator {
+    position: absolute; top: 4px; left: 4px; height: calc(100% - 8px);
+    background: var(--glass-strong); border: 1px solid var(--border-strong);
+    border-radius: 10px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+    transition: transform 0.38s var(--ease-spring), width 0.38s var(--ease-spring);
+    pointer-events: none; z-index: 0;
+  }
+  .segmented button {
+    position: relative; z-index: 1; background: transparent; border: none; box-shadow: none;
+    color: var(--muted); padding: 7px 14px; font-size: 13px; font-weight: 550; white-space: nowrap;
+  }
+  .segmented button:hover { transform: none; color: var(--text); filter: none; }
+  .segmented button.active { color: var(--text); }
+
+  /* ---- Main Container & Staggered Panel Animations ---- */
+  main {
+    flex: 1; overflow: hidden; display: flex; flex-direction: column;
+    padding: 12px 24px 20px; max-width: 1180px; width: 100%; margin: 0 auto;
+  }
+  .panel { display: none; flex: 1; flex-direction: column; overflow-y: auto; gap: 16px; padding: 4px 2px 16px; }
+  .panel.active { display: flex; animation: panelIn 0.42s var(--ease-spring) both; }
+  @keyframes panelIn {
+    from { opacity: 0; transform: translateY(12px) scale(0.992); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .card {
+    background: var(--glass);
+    backdrop-filter: saturate(170%) blur(22px);
+    -webkit-backdrop-filter: saturate(170%) blur(22px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    padding: 18px 20px;
+    box-shadow: var(--shadow-sm);
+    display: flex; flex-direction: column; gap: 10px;
+    transition: transform 0.32s var(--ease-spring), border-color 0.25s var(--ease-smooth), box-shadow 0.32s var(--ease-spring);
+  }
+  .card:hover { border-color: var(--border-strong); }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 16px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; }
+  .hero {
+    display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap;
+    padding: 22px 24px;
+    background: linear-gradient(135deg, var(--glass-strong), var(--glass));
+    border: 1px solid var(--border-strong); border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-lg);
+  }
+  h2 { margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.028em; }
+  h3 { margin: 0; font-size: 15px; font-weight: 620; letter-spacing: -0.015em; }
+  .muted { color: var(--muted); font-size: 13px; line-height: 1.5; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .between { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .kpi-val { font-size: 30px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; }
+  .kpi-label { font-size: 12px; color: var(--muted); font-weight: 550; text-transform: uppercase; letter-spacing: 0.04em; }
+
+  /* ---- SVG Ring & Chart Animations ---- */
+  .ring-wrap { position: relative; width: 88px; height: 88px; flex-shrink: 0; }
+  .ring-wrap svg { transform: rotate(-90deg); width: 88px; height: 88px; }
+  .ring-bg { fill: none; stroke: var(--border-strong); stroke-width: 7; }
+  .ring-fg {
+    fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round;
+    transition: stroke-dashoffset 0.9s var(--ease-spring);
+  }
+  .ring-label {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    font-size: 17px; font-weight: 700; letter-spacing: -0.02em;
+  }
+  .bar-chart { display: flex; align-items: flex-end; gap: 6px; height: 110px; padding-top: 8px; }
+  .bar {
+    flex: 1; min-width: 8px; border-radius: 6px 6px 2px 2px;
+    background: linear-gradient(180deg, var(--accent), rgba(10, 132, 255, 0.35));
+    transform-origin: bottom;
+    animation: barGrow 0.65s var(--ease-spring) both;
+    transition: filter 0.2s;
+  }
+  .bar.blocked { background: linear-gradient(180deg, var(--danger), rgba(255, 69, 58, 0.35)); }
+  .bar.pending { background: linear-gradient(180deg, var(--warn), rgba(255, 214, 10, 0.35)); }
+  .bar:hover { filter: brightness(1.25); }
+  @keyframes barGrow { from { transform: scaleY(0.05); opacity: 0.3; } to { transform: scaleY(1); opacity: 1; } }
+
+  /* ---- Checklist & Status Dots ---- */
+  .step-item {
+    display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px;
+    border-radius: var(--radius-lg); background: var(--surface); border: 1px solid var(--border);
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; flex-shrink: 0; background: var(--muted); }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 10px var(--warn); }
+  .dot.danger { background: var(--danger); box-shadow: 0 0 10px var(--danger); }
+
+  /* ---- Drag-and-Drop Glass Zone ---- */
+  .dropzone {
+    border: 1.5px dashed var(--border-strong); border-radius: var(--radius-xl);
+    padding: 34px 20px; text-align: center; cursor: pointer;
+    background: var(--surface);
+    transition: transform 0.28s var(--ease-spring), border-color 0.25s, background 0.25s, box-shadow 0.28s;
+  }
+  .dropzone:hover, .dropzone.dragover {
+    border-color: var(--accent); background: var(--accent-soft);
+    transform: scale(1.008); box-shadow: 0 12px 32px rgba(10, 132, 255, 0.16);
+  }
+
+  /* ---- Chat ---- */
+  #tab-chat { overflow: hidden; }
+  #messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 4px 8px; }
+  .msg {
+    padding: 13px 16px; border-radius: 16px; border: 1px solid var(--border);
+    background: var(--glass); backdrop-filter: blur(16px);
+    white-space: pre-wrap; line-height: 1.55; font-size: 14px;
+    animation: msgIn 0.34s var(--ease-spring) both;
+  }
+  @keyframes msgIn { from { opacity: 0; transform: translateY(8px) scale(0.985); } to { opacity: 1; transform: none; } }
+  .msg.user {
+    align-self: flex-end; max-width: 78%;
+    background: linear-gradient(135deg, #0a84ff, #3b6ef8); color: #fff; border-color: transparent;
+    box-shadow: 0 10px 26px rgba(10, 132, 255, 0.28);
+  }
+  .msg.assistant { align-self: flex-start; max-width: 90%; }
+  .meta {
+    margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border);
+    font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 5px;
+  }
+  .badge {
+    display: inline-flex; align-items: center; font-size: 11px; font-weight: 550;
+    padding: 2px 8px; border-radius: 999px; margin-right: 6px;
+    background: var(--surface); border: 1px solid var(--border); color: var(--text);
+  }
+  .badge.ok { border-color: rgba(48, 209, 88, 0.35); color: var(--ok); background: var(--ok-soft); }
+  .badge.warn { border-color: rgba(255, 214, 10, 0.35); color: var(--warn); background: var(--warn-soft); }
+  .composer {
+    display: flex; gap: 10px; align-items: flex-end; padding: 10px;
+    background: var(--glass); border: 1px solid var(--border-strong); border-radius: 16px;
+    backdrop-filter: blur(20px);
+  }
+  .composer textarea {
+    flex: 1; min-height: 44px; max-height: 140px; resize: vertical;
+    background: transparent; border: none; box-shadow: none; padding: 6px 8px;
+  }
+  code, pre {
+    font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: rgba(0, 0, 0, 0.28); padding: 2px 6px; border-radius: 6px; font-size: 12px;
+  }
+  [data-theme="light"] code, [data-theme="light"] pre { background: rgba(0, 0, 0, 0.06); }
+  pre { padding: 12px; overflow-x: auto; margin: 4px 0; border: 1px solid var(--border); white-space: pre-wrap; }
+
+  /* ---- Table & Toast ---- */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .toast {
+    position: fixed; top: 72px; right: 24px; z-index: 99;
+    padding: 11px 16px; border-radius: 12px;
+    background: var(--glass-strong); border: 1px solid var(--border-strong);
+    backdrop-filter: blur(20px); box-shadow: var(--shadow-lg);
+    font-size: 13px; font-weight: 550;
+    transform: translateY(-12px); opacity: 0; pointer-events: none;
+    transition: transform 0.35s var(--ease-spring), opacity 0.3s;
+  }
+  .toast.show { transform: translateY(0); opacity: 1; }
   .hidden { display: none !important; }
 </style>
 </head>
 <body>
+<div id="toast" class="toast"></div>
+
 <header>
   <div class="brand">
-    <span>LocalShield</span>
-    <span class="pill">Air-Gapped Local Console</span>
-    <span id="demoPill" class="pill hidden">Demo Mode</span>
+    <div class="brand-mark">LS</div>
+    <span class="brand-title">LocalShield</span>
+    <span class="pill">Air-Gapped</span>
+    <span id="demoPill" class="pill ok hidden">Demo Mode</span>
   </div>
   <div class="auth-bar">
-    <select id="demoUserSelect" class="hidden" title="Switch demo user (dev mode only)">
+    <select id="demoUserSelect" class="hidden" title="Switch demo identity (dev mode only)">
       <option value="">Pick Demo User...</option>
     </select>
     <select id="authMode" title="Authentication header">
-      <option value="bearer">Bearer Token</option>
+      <option value="bearer">Bearer</option>
       <option value="apikey">X-API-Key</option>
     </select>
-    <input id="tokenInput" type="password" placeholder="Paste token (shield dev-token ...)" style="width: 220px;" />
+    <input id="tokenInput" type="password" placeholder="Token (shield dev-token ...)" style="width: 200px;" />
     <button class="secondary" id="saveTokenBtn">Apply</button>
     <span id="healthBadge" class="badge">checking...</span>
+    <button class="ghost" id="themeBtn" title="Toggle light/dark theme">Theme</button>
   </div>
 </header>
-<nav>
-  <button class="active" data-tab="chat">Chat</button>
-  <button data-tab="approvals">HITL Approvals</button>
-  <button data-tab="docs">Private Documents</button>
-  <button data-tab="policies">Policy Updater (Admin)</button>
-</nav>
+
+<div class="nav-wrap">
+  <nav class="segmented" id="mainNav">
+    <div class="seg-indicator" id="segIndicator"></div>
+    <button class="active" data-tab="setup">Quick Setup</button>
+    <button data-tab="chat">Chat</button>
+    <button data-tab="monitor">Usage Monitor</button>
+    <button data-tab="docs">Upload Docs</button>
+    <button data-tab="databases">Databases</button>
+    <button data-tab="approvals">Approvals</button>
+    <button data-tab="policies">Policies</button>
+  </nav>
+</div>
+
 <main>
-  <section id="tab-chat" class="panel active">
-    <div id="messages">
-      <div class="msg assistant">Welcome to LocalShield. Pick a Demo User above (in dev mode) or paste a Bearer token from <code>shield dev-token --user eng_alice --roles engineer --department Engineering</code>, then ask a question across your permitted documents and databases.</div>
+  <!-- 1. QUICK SETUP -->
+  <section id="tab-setup" class="panel active">
+    <div class="hero">
+      <div style="display:flex; flex-direction:column; gap:6px; max-width:660px;">
+        <span class="pill" style="width:fit-content;">Zero-Trust Local LLM Platform</span>
+        <h2>Quick Setup &amp; Live Readiness</h2>
+        <div class="muted">Configure identity, connect read-only databases, upload ACL-tagged documents, and verify your air-gapped security harness in minutes.</div>
+        <div class="row" style="margin-top:6px;">
+          <button id="refreshSetupBtn">Refresh Live Status</button>
+          <button class="secondary" data-jump="chat">Open Chat</button>
+          <button class="secondary" data-jump="databases">Connect Database</button>
+          <button class="secondary" data-jump="docs">Upload Documents</button>
+        </div>
+      </div>
+      <div class="ring-wrap" title="Setup readiness">
+        <svg viewBox="0 0 88 88">
+          <circle class="ring-bg" cx="44" cy="44" r="36"></circle>
+          <circle id="setupRing" class="ring-fg" cx="44" cy="44" r="36" stroke-dasharray="226.2" stroke-dashoffset="170"></circle>
+        </svg>
+        <div id="setupPct" class="ring-label">25%</div>
+      </div>
     </div>
-    <div class="row" style="justify-content: space-between;">
-      <label class="muted"><input type="checkbox" id="streamToggle" checked /> Stream SSE stages</label>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Readiness Checklist</h3>
+        <div id="setupChecklist" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="step-item"><div class="dot ok" id="chkGateway"></div><div><strong>1. Gateway Online</strong><div class="muted">Air-gapped FastAPI security harness reachable locally.</div></div></div>
+          <div class="step-item"><div class="dot warn" id="chkAuth"></div><div><strong>2. Identity Authenticated</strong><div class="muted">Pick a Demo User above (or run <code>shield dev-token --user admin_zoe --roles admin</code>).</div></div></div>
+          <div class="step-item"><div class="dot warn" id="chkDb"></div><div><strong>3. Read-Only Database Ready</strong><div class="muted" id="chkDbText">Inspect and introspect allowlisted tables in the Databases tab.</div></div></div>
+          <div class="step-item"><div class="dot warn" id="chkDocs"></div><div><strong>4. Knowledge Base &amp; Policies Active</strong><div class="muted" id="chkDocsText">Upload docs or auto-update policies from any company policy document.</div></div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Quick CLI Commands</h3>
+        <div class="muted">Everything runs locally with zero outbound internet calls.</div>
+        <div><strong>Instant no-GPU demo</strong><pre>shield quickstart --demo</pre></div>
+        <div><strong>Diagnose local setup &amp; Ollama models</strong><pre>shield doctor</pre></div>
+        <div><strong>Mint a development JWT</strong><pre>shield dev-token --user eng_alice --roles engineer --department Engineering</pre></div>
+        <div><strong>Auto-update policies from a company doc</strong><pre>shield policy update-from-doc policy.pdf --apply</pre></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. CHAT -->
+  <section id="tab-chat" class="panel">
+    <div id="messages">
+      <div class="msg assistant">Welcome to LocalShield. Pick a Demo User above (in dev mode) or paste a Bearer token from <code>shield dev-token --user eng_alice --roles engineer --department Engineering</code>, then ask about company policies, private documents, or permitted database tables.</div>
+    </div>
+    <div class="between">
+      <label class="muted"><input type="checkbox" id="streamToggle" checked /> Stream live SSE stages</label>
       <div class="row">
         <span class="muted">Session:</span>
-        <input id="sessionInput" placeholder="auto" style="width: 140px; padding: 4px 8px;" />
+        <input id="sessionInput" placeholder="auto" style="width: 140px; padding: 5px 10px;" />
         <button class="secondary" id="clearChatBtn">Clear</button>
       </div>
     </div>
     <div class="composer">
-      <textarea id="queryInput" placeholder="Ask about company policies, your private docs, or permitted database tables..."></textarea>
+      <textarea id="queryInput" placeholder="Ask about PTO policy, Engineering employees, or compensation reviews (triggers HITL approval)..."></textarea>
       <button id="sendBtn">Send</button>
     </div>
   </section>
 
-  <section id="tab-approvals" class="panel">
-    <div class="row">
-      <button id="refreshApprovalsBtn">Refresh Pending Approvals</button>
-      <span id="approvalsStatus" class="muted"></span>
+  <!-- 3. USAGE MONITOR -->
+  <section id="tab-monitor" class="panel">
+    <div class="between">
+      <div><h2>Usage &amp; Security Monitor</h2><div class="muted">Live tenant-scoped telemetry from the append-only audit log (Admin role required).</div></div>
+      <div class="row">
+        <span id="monitorStatus" class="muted"></span>
+        <button id="refreshMonitorBtn">Refresh Metrics</button>
+      </div>
     </div>
-    <div id="approvalsList" style="overflow-y:auto; display:flex; flex-direction:column; gap:10px;"></div>
+    <div class="grid-4">
+      <div class="card"><div class="kpi-label">Total Requests</div><div class="kpi-val" id="kpiReqs">0</div></div>
+      <div class="card"><div class="kpi-label">Total Tokens</div><div class="kpi-val" id="kpiTokens">0</div></div>
+      <div class="card"><div class="kpi-label">Avg Latency</div><div class="kpi-val" id="kpiLatency">0 ms</div></div>
+      <div class="card"><div class="kpi-label">Blocked / HITL</div><div class="kpi-val" id="kpiBlocked">0</div></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="between"><h3>Recent Request Latency</h3><span class="muted">Blue = OK · Red = Blocked · Amber = HITL</span></div>
+        <div id="latencyBars" class="bar-chart"></div>
+      </div>
+      <div class="card">
+        <h3>Route Breakdown</h3>
+        <div id="routeBreakdown" class="muted">Sign in as Admin and click Refresh Metrics to load live breakdown.</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="between">
+        <h3>Recent Audit Events</h3>
+        <input id="auditFilter" placeholder="Filter by user, route, or status..." style="width: 240px; padding: 6px 10px;" />
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Time</th><th>User</th><th>Route</th><th>Status</th><th>Tokens</th><th>Latency</th></tr></thead>
+          <tbody id="auditTableBody"><tr><td colspan="6" class="muted">No events loaded yet.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
   </section>
 
+  <!-- 4. UPLOAD DOCS -->
   <section id="tab-docs" class="panel">
+    <div class="between">
+      <div><h2>Upload Knowledge Documents</h2><div class="muted">PDF, DOCX, Markdown, TXT, CSV, or JSON — chunked, embedded locally, and stamped with mandatory ACL metadata.</div></div>
+    </div>
     <div class="card">
-      <strong>Upload Private Document (scoped to your user_id &amp; tenant)</strong>
       <div class="row">
-        <input id="docFile" type="file" />
-        <select id="docClass">
-          <option value="internal">internal</option>
-          <option value="public">public</option>
-          <option value="confidential">confidential</option>
-        </select>
-        <button id="uploadDocBtn">Upload</button>
+        <label class="muted"><input type="radio" name="docScope" value="private" checked /> Private (only you)</label>
+        <label class="muted"><input type="radio" name="docScope" value="company" /> Company / Department (Admin / Knowledge Admin)</label>
+      </div>
+      <div id="dropzone" class="dropzone">
+        <div style="font-size:15px; font-weight:600; margin-bottom:4px;">Drop a document here or click to browse</div>
+        <div id="dropFileName" class="muted">Supports PDF, DOCX, Markdown, TXT, JSON, CSV (stream-bounded upload)</div>
+        <input id="docFile" type="file" class="hidden" />
+      </div>
+      <div class="row">
+        <label class="muted">Classification:
+          <select id="docClass">
+            <option value="internal">internal</option>
+            <option value="public">public</option>
+            <option value="confidential">confidential</option>
+            <option value="restricted">restricted</option>
+          </select>
+        </label>
+        <label id="companyRolesWrap" class="muted hidden">Allowed roles:
+          <input id="docRoles" value="employee,engineer" style="width: 190px;" />
+        </label>
+        <label id="companyVisWrap" class="muted hidden">Visibility:
+          <select id="docVis"><option value="company">company</option><option value="department">department</option></select>
+        </label>
+        <button id="uploadDocBtn">Upload &amp; Index</button>
       </div>
       <div id="uploadStatus" class="muted"></div>
     </div>
   </section>
 
-  <section id="tab-policies" class="panel" style="overflow-y:auto;">
+  <!-- 5. DATABASES -->
+  <section id="tab-databases" class="panel">
+    <div class="between">
+      <div><h2>Database Connections (Zero Schema Changes)</h2><div class="muted">Every SQL query is AST-rewritten with per-role row filters, column masking, and read-only session enforcement.</div></div>
+      <button id="refreshDbBtn">Refresh Databases</button>
+    </div>
+    <div id="dbStatus" class="muted"></div>
+    <div id="dbList" class="grid-2"></div>
+
     <div class="card">
-      <strong>Auto-Update Company Policies from Any Document (Admin Only)</strong>
-      <div class="muted">Upload a company policy file (PDF, DOCX, Markdown, TXT, YAML) or paste policy text below. LocalShield reads the document, extracts blocked topics, regex rules, disclaimers, and PII entities, validates them, and hot-reloads <code>config/policies.yaml</code> with a backup.</div>
+      <h3>Connect a New Read-Only Database</h3>
+      <div class="muted">Generate a validated <code>config/databases.yaml</code> block + <code>.env</code> entry (plaintext passwords are never stored in YAML).</div>
       <div class="row">
-        <input id="policyFile" type="file" />
+        <input id="newDbName" placeholder="name (e.g. erp_pg)" style="width:160px;" />
+        <select id="newDbDialect">
+          <option value="postgresql">postgresql</option>
+          <option value="mysql">mysql</option>
+          <option value="sqlite">sqlite</option>
+          <option value="mssql">mssql</option>
+          <option value="oracle">oracle</option>
+          <option value="duckdb">duckdb</option>
+          <option value="mongodb">mongodb</option>
+        </select>
+        <input id="newDbEnv" placeholder="ENV var (e.g. ERP_PG_URL)" style="width:190px;" />
+        <input id="newDbTables" placeholder="allowed_tables (comma-sep)" style="width:220px;" />
+        <input id="newDbRole" value="engineer" placeholder="role" style="width:120px;" />
+        <button id="genDbSnippetBtn">Generate Config</button>
       </div>
-      <textarea id="policyText" rows="5" placeholder="Or paste new/updated company policy text here (e.g. 'Do not discuss unannounced acquisitions. Block secret pattern `ACME-SEC-[0-9]{6}`. Mandatory disclaimer: Internal use only.')"></textarea>
+      <pre id="dbSnippetOut" class="hidden"></pre>
+    </div>
+  </section>
+
+  <!-- 6. HITL APPROVALS -->
+  <section id="tab-approvals" class="panel">
+    <div class="between">
+      <div><h2>Human-in-the-Loop Approvals</h2><div class="muted">Inspect the exact database, tables, and validated SQL before approving or rejecting.</div></div>
+      <div class="row">
+        <span id="approvalsStatus" class="muted"></span>
+        <button id="refreshApprovalsBtn">Refresh Queue</button>
+      </div>
+    </div>
+    <div id="approvalsList" style="display:flex; flex-direction:column; gap:12px;"></div>
+  </section>
+
+  <!-- 7. POLICY UPDATER -->
+  <section id="tab-policies" class="panel">
+    <div class="card">
+      <h2>Auto-Update Company Policies from Any Document</h2>
+      <div class="muted">Upload a policy document (PDF, DOCX, Markdown, TXT, YAML) or paste text. LocalShield extracts blocked topics, secret regex rules, mandatory disclaimers, and PII entities, validates them with Pydantic v2, backs up <code>policies.yaml.bak</code>, and hot-reloads live.</div>
+      <div class="row"><input id="policyFile" type="file" /></div>
+      <textarea id="policyText" rows="5" placeholder="Or paste new/updated company policy text (e.g. 'Do not discuss unannounced acquisitions. Block secret pattern `CORPSEC-[0-9]{6}`. Mandatory disclaimer for payroll: Confidential HR data.')"></textarea>
       <div class="row">
         <button class="secondary" id="previewPolicyBtn">Preview Policy Changes</button>
         <button class="ok" id="applyPolicyBtn">Apply to Live Policies</button>
@@ -145,22 +548,86 @@ WEB_UI_HTML = """<!DOCTYPE html>
     </div>
   </section>
 </main>
+
 <script>
 (function () {
   const $ = (id) => document.getElementById(id);
+  let lastAuditRows = [];
+
+  function showToast(msg) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    clearTimeout(t._timer);
+    t._timer = setTimeout(() => t.classList.remove("show"), 2600);
+  }
+
+  function animateValue(el, target, suffix) {
+    const start = 0;
+    const dur = 520;
+    const t0 = performance.now();
+    function step(now) {
+      const p = Math.min(1, (now - t0) / dur);
+      const ease = 1 - Math.pow(1 - p, 3);
+      el.textContent = Math.round(start + (target - start) * ease).toLocaleString() + (suffix || "");
+      if (p < 1) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  }
+
   const authHeaders = () => {
     const tok = $("tokenInput").value.trim();
     if (!tok) return {};
     return $("authMode").value === "apikey" ? { "X-API-Key": tok } : { "Authorization": "Bearer " + tok };
   };
 
-  // Restore saved token in sessionStorage only (never persisted across browser sessions)
+  // Theme toggle
+  const savedTheme = localStorage.getItem("ls_theme") || "dark";
+  document.documentElement.setAttribute("data-theme", savedTheme);
+  $("themeBtn").onclick = () => {
+    const cur = document.documentElement.getAttribute("data-theme");
+    const next = cur === "dark" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    localStorage.setItem("ls_theme", next);
+  };
+
+  // Sliding segmented control pill
+  const navBtns = Array.from(document.querySelectorAll("#mainNav button"));
+  function moveIndicator(btn) {
+    const ind = $("segIndicator");
+    ind.style.width = btn.offsetWidth + "px";
+    ind.style.transform = "translateX(" + (btn.offsetLeft - 4) + "px)";
+  }
+  function activateTab(tabName) {
+    const btn = navBtns.find((b) => b.dataset.tab === tabName);
+    if (!btn) return;
+    navBtns.forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    $("tab-" + tabName).classList.add("active");
+    moveIndicator(btn);
+    if (tabName === "setup") loadOverview();
+    if (tabName === "monitor") loadOverview();
+    if (tabName === "databases") loadDatabases();
+    if (tabName === "approvals") loadApprovals();
+  }
+  navBtns.forEach((b) => { b.onclick = () => activateTab(b.dataset.tab); });
+  document.querySelectorAll("[data-jump]").forEach((b) => { b.onclick = () => activateTab(b.dataset.jump); });
+  window.addEventListener("resize", () => {
+    const active = navBtns.find((b) => b.classList.contains("active"));
+    if (active) moveIndicator(active);
+  });
+  requestAnimationFrame(() => moveIndicator(navBtns[0]));
+
+  // Restore token in sessionStorage only
   $("tokenInput").value = sessionStorage.getItem("ls_token") || "";
   $("authMode").value = sessionStorage.getItem("ls_mode") || "bearer";
   $("saveTokenBtn").onclick = () => {
     sessionStorage.setItem("ls_token", $("tokenInput").value.trim());
     sessionStorage.setItem("ls_mode", $("authMode").value);
+    showToast("Credentials applied");
     checkHealth();
+    loadOverview();
   };
 
   async function checkHealth() {
@@ -176,7 +643,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
   }
   checkHealth();
 
-  // Load dev-only Demo User picker when available (disabled in production)
+  // Dev-only Demo User picker (disabled in production)
   async function loadDemoUsers() {
     try {
       const r = await fetch("/api/v1/dev/demo-users");
@@ -205,23 +672,124 @@ WEB_UI_HTML = """<!DOCTYPE html>
           $("tokenInput").value = td.token;
           sessionStorage.setItem("ls_token", td.token);
           sessionStorage.setItem("ls_mode", "bearer");
-          addMessage("assistant", "Switched active demo identity to: " + td.label);
+          showToast("Signed in as " + td.label);
+          loadOverview();
         }
       };
-    } catch { /* ignore in production */ }
+    } catch { /* disabled in production */ }
   }
   loadDemoUsers();
 
-  document.querySelectorAll("nav button").forEach((btn) => {
-    btn.onclick = () => {
-      document.querySelectorAll("nav button").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $("tab-" + btn.dataset.tab).classList.add("active");
-      if (btn.dataset.tab === "approvals") loadApprovals();
-    };
-  });
+  // ---- Overview + Usage Monitor ----
+  async function loadOverview() {
+    const hasTok = Boolean($("tokenInput").value.trim());
+    $("chkAuth").className = "dot " + (hasTok ? "ok" : "warn");
+    let score = 25 + (hasTok ? 25 : 0);
+    if (!hasTok) {
+      updateRing(score);
+      $("monitorStatus").textContent = "Sign in as Admin to load live telemetry.";
+      return;
+    }
+    try {
+      const r = await fetch("/api/v1/admin/overview", { headers: authHeaders() });
+      if (!r.ok) {
+        updateRing(score);
+        $("monitorStatus").textContent = r.status === 403 ? "Admin role required for Usage Monitor (pick Zoe · Admin in dev mode)." : ("Status " + r.status);
+        return;
+      }
+      const d = await r.json();
+      const healthyDbs = (d.databases || []).filter((x) => x.healthy).length;
+      if (healthyDbs > 0) {
+        score += 25;
+        $("chkDb").className = "dot ok";
+        $("chkDbText").textContent = healthyDbs + " healthy read-only database(s) connected.";
+      }
+      if ((d.indexed_docs_count || 0) > 0 || (d.policy_rules_count || 0) > 0) {
+        score += 25;
+        $("chkDocs").className = "dot ok";
+        $("chkDocsText").textContent = d.indexed_docs_count + " indexed doc(s) · " + d.policy_rules_count + " active policy rule(s) · vector=" + d.vector_backend;
+      }
+      updateRing(score);
 
+      const u = d.usage || {};
+      $("monitorStatus").textContent = "Live · " + (d.air_gapped ? "Air-Gapped" : "Standard") + " · v" + d.version;
+      animateValue($("kpiReqs"), u.total_requests || 0);
+      animateValue($("kpiTokens"), u.total_tokens || 0);
+      animateValue($("kpiLatency"), u.avg_latency_ms || 0, " ms");
+      animateValue($("kpiBlocked"), (u.blocked_requests || 0) + (u.awaiting_approval || 0));
+
+      // Route breakdown
+      const rb = $("routeBreakdown");
+      rb.textContent = "";
+      const entries = Object.entries(u.routes || {});
+      if (!entries.length) {
+        rb.textContent = "No requests recorded yet. Send a chat message to see route telemetry.";
+      } else {
+        for (const [route, cnt] of entries) {
+          const pill = document.createElement("span");
+          pill.className = "badge";
+          pill.textContent = route + ": " + cnt;
+          rb.appendChild(pill);
+        }
+      }
+
+      // Latency bar chart
+      const bars = $("latencyBars");
+      bars.textContent = "";
+      const recent = (d.recent || []).slice().reverse();
+      const maxLat = Math.max(50, ...recent.map((x) => x.latency_ms || 0));
+      if (!recent.length) {
+        bars.textContent = "No recent requests yet.";
+      } else {
+        recent.forEach((row, idx) => {
+          const b = document.createElement("div");
+          b.className = "bar" + (row.status === "blocked" ? " blocked" : (row.status === "awaiting_approval" ? " pending" : ""));
+          b.style.height = Math.max(10, Math.round(((row.latency_ms || 10) / maxLat) * 100)) + "%";
+          b.style.animationDelay = (idx * 22) + "ms";
+          b.title = (row.user_id || "") + " · " + (row.route || "") + " · " + (row.latency_ms || 0) + " ms (" + row.status + ")";
+          bars.appendChild(b);
+        });
+      }
+
+      lastAuditRows = d.recent || [];
+      renderAuditTable(lastAuditRows);
+    } catch (err) {
+      $("monitorStatus").textContent = "Failed: " + err;
+    }
+  }
+
+  function updateRing(pct) {
+    const circ = 226.2;
+    $("setupRing").style.strokeDashoffset = String(circ - (circ * Math.min(100, pct)) / 100);
+    $("setupPct").textContent = pct + "%";
+  }
+
+  function renderAuditTable(rows) {
+    const tbody = $("auditTableBody");
+    tbody.textContent = "";
+    const q = ($("auditFilter").value || "").trim().toLowerCase();
+    const filtered = q ? rows.filter((r) => JSON.stringify(r).toLowerCase().includes(q)) : rows;
+    if (!filtered.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6; td.className = "muted"; td.textContent = "No matching audit events.";
+      tr.appendChild(td); tbody.appendChild(tr); return;
+    }
+    for (const r of filtered) {
+      const tr = document.createElement("tr");
+      [r.ts || "", r.user_id || "", r.route || "", r.status || "", String(r.tokens_used || 0), (r.latency_ms || 0) + " ms"].forEach((val) => {
+        const td = document.createElement("td");
+        td.textContent = val;
+        tr.appendChild(td);
+      });
+      tbody.appendChild(tr);
+    }
+  }
+  $("auditFilter").oninput = () => renderAuditTable(lastAuditRows);
+  $("refreshSetupBtn").onclick = loadOverview;
+  $("refreshMonitorBtn").onclick = loadOverview;
+
+  // ---- Chat (strictly matches ChatResponse contract) ----
   function addMessage(role, text, meta) {
     const box = document.createElement("div");
     box.className = "msg " + role;
@@ -290,14 +858,10 @@ WEB_UI_HTML = """<!DOCTYPE html>
           headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
           body: JSON.stringify(payload),
         });
-        if (!resp.ok) {
-          body.textContent = "Error " + resp.status + ": " + await resp.text();
-          return;
-        }
+        if (!resp.ok) { body.textContent = "Error " + resp.status + ": " + await resp.text(); return; }
         const reader = resp.body.getReader();
         const dec = new TextDecoder();
-        let buf = "";
-        let evtName = "message";
+        let buf = "", evtName = "message";
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -311,7 +875,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
               if (evtName === "stage") body.textContent = "Stage: " + (data.node || "processing") + "...";
               else if (evtName === "error") body.textContent = "Error: " + (data.error || "stream failed");
               else if (evtName === "hitl_pending") {
-                body.textContent = "Action paused for Human-in-the-Loop approval (thread_id: " + (data.thread_id || "") + "). Open the HITL Approvals tab as an approver.";
+                body.textContent = "Action paused for Human-in-the-Loop approval (thread_id: " + (data.thread_id || "") + "). Open the Approvals tab as an approver.";
                 const m = document.createElement("div");
                 m.className = "meta";
                 m.appendChild(renderMeta(Object.assign({ status: "awaiting_approval" }, data)));
@@ -333,10 +897,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
           body: JSON.stringify(payload),
         });
         const data = await resp.json();
-        if (!resp.ok) {
-          body.textContent = "Error " + resp.status + ": " + (data.detail || JSON.stringify(data));
-          return;
-        }
+        if (!resp.ok) { body.textContent = "Error " + resp.status + ": " + (data.detail || JSON.stringify(data)); return; }
         body.textContent = data.response || "(empty response)";
         const m = document.createElement("div");
         m.className = "meta";
@@ -347,13 +908,140 @@ WEB_UI_HTML = """<!DOCTYPE html>
       body.textContent = "Request failed: " + err;
     }
   }
-
   $("sendBtn").onclick = sendChat;
-  $("queryInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); }
-  });
+  $("queryInput").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChat(); } });
   $("clearChatBtn").onclick = () => { $("messages").textContent = ""; };
 
+  // ---- Drag-and-Drop Document Upload (Private & Company) ----
+  const dz = $("dropzone");
+  dz.onclick = () => $("docFile").click();
+  dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("dragover"); };
+  dz.ondragleave = () => dz.classList.remove("dragover");
+  dz.ondrop = (e) => {
+    e.preventDefault(); dz.classList.remove("dragover");
+    if (e.dataTransfer.files && e.dataTransfer.files.length) {
+      $("docFile").files = e.dataTransfer.files;
+      $("dropFileName").textContent = "Selected: " + e.dataTransfer.files[0].name;
+    }
+  };
+  $("docFile").onchange = () => {
+    if ($("docFile").files.length) $("dropFileName").textContent = "Selected: " + $("docFile").files[0].name;
+  };
+  document.querySelectorAll('input[name="docScope"]').forEach((r) => {
+    r.onchange = () => {
+      const isCo = document.querySelector('input[name="docScope"]:checked').value === "company";
+      $("companyRolesWrap").classList.toggle("hidden", !isCo);
+      $("companyVisWrap").classList.toggle("hidden", !isCo);
+    };
+  });
+  $("uploadDocBtn").onclick = async () => {
+    const file = $("docFile").files[0];
+    if (!file) { $("uploadStatus").textContent = "Select or drop a file first."; return; }
+    const isCo = document.querySelector('input[name="docScope"]:checked').value === "company";
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("classification", $("docClass").value);
+    if (isCo) {
+      fd.append("allowed_roles", $("docRoles").value);
+      fd.append("visibility", $("docVis").value);
+    }
+    $("uploadStatus").textContent = "Chunking & indexing locally...";
+    try {
+      const endpoint = isCo ? "/api/v1/documents/company" : "/api/v1/documents/private";
+      const r = await fetch(endpoint, { method: "POST", headers: authHeaders(), body: fd });
+      const d = await r.json();
+      if (r.ok) {
+        $("uploadStatus").textContent = "Indexed doc_id=" + d.doc_id + " (" + d.chunks_written + " chunks, visibility=" + d.visibility + ")";
+        showToast("Document indexed (" + d.chunks_written + " chunks)");
+      } else {
+        $("uploadStatus").textContent = "Error " + r.status + ": " + (d.detail || JSON.stringify(d));
+      }
+    } catch (err) {
+      $("uploadStatus").textContent = "Upload failed: " + err;
+    }
+  };
+
+  // ---- Database Connections & Live Introspection ----
+  async function loadDatabases() {
+    $("dbStatus").textContent = "Checking database connections...";
+    $("dbList").textContent = "";
+    try {
+      const r = await fetch("/api/v1/admin/databases", { headers: authHeaders() });
+      const d = await r.json();
+      if (!r.ok) { $("dbStatus").textContent = r.status === 403 ? "Admin role required to inspect databases." : ("Error " + r.status + ": " + (d.detail || "")); return; }
+      const dbs = d.databases || [];
+      $("dbStatus").textContent = dbs.length + " configured read-only database(s)";
+      for (const db of dbs) {
+        const card = document.createElement("div");
+        card.className = "card";
+        const top = document.createElement("div");
+        top.className = "between";
+        const left = document.createElement("div");
+        left.className = "row";
+        const dot = document.createElement("div");
+        dot.className = "dot " + (db.healthy ? "ok" : "danger");
+        dot.style.marginTop = "0";
+        const nameEl = document.createElement("strong");
+        nameEl.textContent = db.name;
+        const dial = document.createElement("span");
+        dial.className = "pill";
+        dial.textContent = db.dialect + " · read-only";
+        left.appendChild(dot); left.appendChild(nameEl); left.appendChild(dial);
+        const introBtn = document.createElement("button");
+        introBtn.className = "secondary";
+        introBtn.textContent = "Introspect Schema";
+        introBtn.onclick = async () => {
+          const ir = await fetch("/api/v1/admin/databases/" + encodeURIComponent(db.name) + "/introspect", { method: "POST", headers: authHeaders() });
+          const idata = await ir.json();
+          showToast(ir.ok ? ("Introspected " + idata.tables + " table(s)") : ("Failed: " + (idata.detail || ir.status)));
+          loadDatabases();
+        };
+        top.appendChild(left); top.appendChild(introBtn);
+        card.appendChild(top);
+        const desc = document.createElement("div");
+        desc.className = "muted";
+        desc.textContent = db.description + " (env: " + db.connection_url_env + ")";
+        card.appendChild(desc);
+        const tbls = document.createElement("div");
+        tbls.className = "muted";
+        tbls.textContent = "Allowed tables: " + (db.allowed_tables || []).join(", ");
+        card.appendChild(tbls);
+        const schemaKeys = Object.keys(db.schema || {});
+        if (schemaKeys.length) {
+          const pre = document.createElement("pre");
+          pre.textContent = schemaKeys.map((t) => t + ": " + db.schema[t].map((c) => c.name).join(", ")).join("\\n");
+          card.appendChild(pre);
+        }
+        $("dbList").appendChild(card);
+      }
+    } catch (err) {
+      $("dbStatus").textContent = "Failed: " + err;
+    }
+  }
+  $("refreshDbBtn").onclick = loadDatabases;
+
+  $("genDbSnippetBtn").onclick = async () => {
+    const body = {
+      name: $("newDbName").value,
+      dialect: $("newDbDialect").value,
+      connection_url_env: $("newDbEnv").value,
+      allowed_tables: $("newDbTables").value,
+      role: $("newDbRole").value,
+    };
+    const r = await fetch("/api/v1/admin/databases/generate-snippet", {
+      method: "POST",
+      headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+      body: JSON.stringify(body),
+    });
+    const d = await r.json();
+    const out = $("dbSnippetOut");
+    out.classList.remove("hidden");
+    out.textContent = r.ok
+      ? ("# 1. Add to .env:\\n" + d.env_line + "\\n\\n# 2. Add under databases: in config/databases.yaml:\\n" + d.yaml_snippet)
+      : ("Error " + r.status + ": " + (d.detail || JSON.stringify(d)));
+  };
+
+  // ---- HITL Approvals ----
   async function loadApprovals() {
     $("approvalsStatus").textContent = "Loading...";
     $("approvalsList").textContent = "";
@@ -370,8 +1058,7 @@ WEB_UI_HTML = """<!DOCTYPE html>
         const reason = document.createElement("div");
         reason.className = "muted";
         reason.textContent = "Reason: " + item.reason + " | Approver roles: " + (item.approver_roles || []).join(", ");
-        card.appendChild(title);
-        card.appendChild(reason);
+        card.appendChild(title); card.appendChild(reason);
 
         const summary = item.action_summary || {};
         const detailParts = [];
@@ -390,19 +1077,15 @@ WEB_UI_HTML = """<!DOCTYPE html>
           pre.textContent = typeof sqlText === "string" ? sqlText : JSON.stringify(sqlText, null, 2);
           card.appendChild(pre);
         }
-
         const actions = document.createElement("div");
         actions.className = "row";
         const approveBtn = document.createElement("button");
-        approveBtn.className = "ok";
-        approveBtn.textContent = "Approve";
+        approveBtn.className = "ok"; approveBtn.textContent = "Approve";
         approveBtn.onclick = () => decideApproval(item.thread_id, true);
         const rejectBtn = document.createElement("button");
-        rejectBtn.className = "danger";
-        rejectBtn.textContent = "Reject";
+        rejectBtn.className = "danger"; rejectBtn.textContent = "Reject";
         rejectBtn.onclick = () => decideApproval(item.thread_id, false);
-        actions.appendChild(approveBtn);
-        actions.appendChild(rejectBtn);
+        actions.appendChild(approveBtn); actions.appendChild(rejectBtn);
         card.appendChild(actions);
         $("approvalsList").appendChild(card);
       }
@@ -410,7 +1093,6 @@ WEB_UI_HTML = """<!DOCTYPE html>
       $("approvalsStatus").textContent = "Failed: " + err;
     }
   }
-
   async function decideApproval(threadId, approved) {
     const r = await fetch("/api/v1/approvals/" + encodeURIComponent(threadId), {
       method: "POST",
@@ -418,29 +1100,12 @@ WEB_UI_HTML = """<!DOCTYPE html>
       body: JSON.stringify({ approved, note: approved ? "Approved via Web UI" : "Rejected via Web UI" }),
     });
     const d = await r.json();
-    $("approvalsStatus").textContent = r.ok ? ("Decision recorded (" + d.status + ")") : ("Error: " + (d.detail || r.status));
+    showToast(r.ok ? ("Decision recorded (" + d.status + ")") : ("Error: " + (d.detail || r.status)));
     loadApprovals();
   }
   $("refreshApprovalsBtn").onclick = loadApprovals;
 
-  $("uploadDocBtn").onclick = async () => {
-    const file = $("docFile").files[0];
-    if (!file) { $("uploadStatus").textContent = "Select a file first."; return; }
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("classification", $("docClass").value);
-    $("uploadStatus").textContent = "Uploading...";
-    try {
-      const r = await fetch("/api/v1/documents/private", { method: "POST", headers: authHeaders(), body: fd });
-      const d = await r.json();
-      $("uploadStatus").textContent = r.ok
-        ? ("Uploaded doc_id=" + d.doc_id + " (" + d.chunks_written + " chunks, status=" + d.status + ")")
-        : ("Error " + r.status + ": " + (d.detail || JSON.stringify(d)));
-    } catch (err) {
-      $("uploadStatus").textContent = "Upload failed: " + err;
-    }
-  };
-
+  // ---- Policy Document Auto-Updater ----
   async function submitPolicyUpdate(apply) {
     const file = $("policyFile").files[0];
     const text = $("policyText").value.trim();
@@ -453,19 +1118,19 @@ WEB_UI_HTML = """<!DOCTYPE html>
     try {
       const r = await fetch("/api/v1/admin/policies/from-document", { method: "POST", headers: authHeaders(), body: fd });
       const d = await r.json();
-      if (!r.ok) {
-        $("policyStatus").textContent = "Error " + r.status + ": " + (d.detail || JSON.stringify(d));
-        return;
-      }
+      if (!r.ok) { $("policyStatus").textContent = "Error " + r.status + ": " + (d.detail || JSON.stringify(d)); return; }
       $("policyStatus").textContent = (d.applied ? "APPLIED" : "PREVIEW") + " (" + d.extractor + "): " + d.summary;
       $("policyPreview").textContent = JSON.stringify({ changes: d.changes, proposal: d.proposal, backup_path: d.backup_path }, null, 2);
       $("policyPreview").classList.remove("hidden");
+      if (d.applied) showToast("Live policies updated!");
     } catch (err) {
       $("policyStatus").textContent = "Policy update failed: " + err;
     }
   }
   $("previewPolicyBtn").onclick = () => submitPolicyUpdate(false);
   $("applyPolicyBtn").onclick = () => submitPolicyUpdate(true);
+
+  loadOverview();
 })();
 </script>
 </body>
